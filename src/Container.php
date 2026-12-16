@@ -5,6 +5,12 @@ namespace Ace;
 use ReflectionClass;
 use ReflectionException;
 use Exception;
+use ReflectionNamedType;
+use ReflectionUnionType;
+use ReflectionIntersectionType;
+use ReflectionMethod;
+use ReflectionFunction;
+use ReflectionParameter;
 
 class Container
 {
@@ -56,6 +62,36 @@ class Container
     public function instance(string $abstract, mixed $instance): void
     {
         $this->instances[$abstract] = $instance;
+    }
+
+    public function has(string $abstract): bool
+    {
+        return isset($this->instances[$abstract]) || isset($this->bindings[$abstract]);
+    }
+
+    public function bound(string $abstract): bool
+    {
+        return $this->has($abstract);
+    }
+
+    public function call(callable $callback, array $parameters = []): mixed
+    {
+        if (is_array($callback)) {
+            $reflection = new ReflectionMethod($callback[0], $callback[1]);
+        } elseif ($callback instanceof \Closure) {
+            $reflection = new ReflectionFunction($callback);
+        } elseif (is_string($callback) && str_contains($callback, '@')) {
+            [$class, $method] = explode('@', $callback, 2);
+            $reflection = new ReflectionMethod($class, $method);
+            $callback = [$class, $method];
+        } else {
+            $reflection = new ReflectionFunction(\Closure::fromCallable($callback));
+        }
+
+        $arguments = $this->resolveParameters($reflection->getParameters(), $parameters);
+        return $reflection instanceof ReflectionMethod
+            ? $reflection->invokeArgs(is_object($callback[0]) ? $callback[0] : $this->resolve($callback[0]), $arguments)
+            : $reflection->invokeArgs($arguments);
     }
 
     /**
@@ -159,22 +195,77 @@ class Container
                 continue;
             }
 
-            // It has a class type hint
-            $className = $type->getName();
-            
-            try {
-                $instances[] = $this->resolve($className);
-            } catch (Exception $e) {
+            $instances[] = $this->resolveParameterType($parameter, $concrete);
+        }
+
+        return $reflector->newInstanceArgs($instances);
+    }
+
+    protected function resolveParameters(array $parameters, array $overrides = []): array
+    {
+        $resolved = [];
+        foreach ($parameters as $parameter) {
+            $name = $parameter->getName();
+            if (array_key_exists($name, $overrides)) {
+                $resolved[] = $overrides[$name];
+                continue;
+            }
+
+            $type = $parameter->getType();
+            if ($type === null || $type->isBuiltin()) {
                 if ($parameter->isDefaultValueAvailable()) {
-                    $instances[] = $parameter->getDefaultValue();
+                    $resolved[] = $parameter->getDefaultValue();
                 } elseif ($parameter->isOptional()) {
-                    $instances[] = null;
+                    $resolved[] = null;
                 } else {
-                    throw $e;
+                    throw new Exception("Unable to resolve primitive parameter [\${$name}] in container call.");
+                }
+                continue;
+            }
+
+            $resolved[] = $this->resolveParameterType($parameter, 'container call');
+        }
+        return $resolved;
+    }
+
+    protected function resolveParameterType(ReflectionParameter $parameter, string $context): mixed
+    {
+        $type = $parameter->getType();
+        $classNames = [];
+
+        if ($type instanceof ReflectionNamedType) {
+            $classNames[] = $type->getName();
+        } elseif ($type instanceof ReflectionUnionType) {
+            foreach ($type->getTypes() as $named) {
+                if (!$named->isBuiltin()) {
+                    $classNames[] = $named->getName();
+                }
+            }
+        } elseif ($type instanceof ReflectionIntersectionType) {
+            foreach ($type->getTypes() as $named) {
+                $classNames[] = $named->getName();
+            }
+        }
+
+        foreach ($classNames as $className) {
+            if (class_exists($className) || interface_exists($className)) {
+                try {
+                    return $this->resolve($className);
+                } catch (Exception $e) {
+                    if (!$parameter->isDefaultValueAvailable() && !$parameter->isOptional()) {
+                        throw $e;
+                    }
                 }
             }
         }
 
-        return $reflector->newInstanceArgs($instances);
+        if ($parameter->isDefaultValueAvailable()) {
+            return $parameter->getDefaultValue();
+        }
+        if ($parameter->isOptional()) {
+            return null;
+        }
+
+        throw new Exception("Unable to resolve parameter [\${$parameter->getName()}] in [{$context}].");
     }
 }

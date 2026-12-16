@@ -22,6 +22,9 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     public const RULE_CONFIRMED = 'confirmed';
 
     protected array $attributes = [];
+    protected array $originalAttributes = [];
+    protected bool $exists = false;
+    protected array $relationCache = [];
     public array $errors = [];
 
     /**
@@ -222,6 +225,9 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
 
     public function __get(string $name): mixed
     {
+        if (array_key_exists($name, $this->relationCache)) {
+            return $this->relationCache[$name];
+        }
         if (array_key_exists($name, $this->attributes)) {
             return $this->attributes[$name];
         }
@@ -231,10 +237,10 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             $relation = $this->{$name}();
             if ($relation instanceof \Ace\Relations\Relation) {
                 $results = $relation->getResults();
-                $this->attributes[$name] = $results;
+                $this->relationCache[$name] = $results;
                 return $results;
             }
-            $this->attributes[$name] = $relation;
+            $this->relationCache[$name] = $relation;
             return $relation;
         }
 
@@ -249,12 +255,19 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
 
     public function __isset(string $name): bool
     {
-        return isset($this->attributes[$name]) || method_exists($this, $name);
+        return isset($this->relationCache[$name]) || isset($this->attributes[$name]) || method_exists($this, $name);
     }
 
     public function __unset(string $name): void
     {
         unset($this->attributes[$name]);
+        unset($this->relationCache[$name]);
+    }
+
+    public function setRelation(string $name, mixed $value): static
+    {
+        $this->relationCache[$name] = $value;
+        return $this;
     }
 
     // =========================================================================
@@ -342,6 +355,42 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
         foreach ($data as $key => $value) {
             $this->attributes[$key] = $value;
         }
+        $this->originalAttributes = $this->attributes;
+        $this->exists = true;
+        return $this;
+    }
+
+    public function isDirty(array|string|null $attributes = null): bool
+    {
+        if ($attributes === null) {
+            return $this->getDirty() !== [];
+        }
+        foreach ((array)$attributes as $attribute) {
+            if (array_key_exists($attribute, $this->attributes)
+                && (!array_key_exists($attribute, $this->originalAttributes)
+                    || $this->attributes[$attribute] !== $this->originalAttributes[$attribute])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function getDirty(): array
+    {
+        $dirty = [];
+        foreach ($this->attributes as $key => $value) {
+            if (!array_key_exists($key, $this->originalAttributes)
+                || $value !== $this->originalAttributes[$key]) {
+                $dirty[$key] = $value;
+            }
+        }
+        return $dirty;
+    }
+
+    public function syncOriginal(): static
+    {
+        $this->originalAttributes = $this->attributes;
+        $this->exists = true;
         return $this;
     }
 
@@ -646,7 +695,9 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
                 continue; // Skip primary key on insert
             }
             if (isset($this->attributes[$column])) {
-                $saveData[$column] = $this->attributes[$column];
+                if ($isInsert || $this->isDirty($column) || in_array($column, [static::CREATED_AT, static::UPDATED_AT], true)) {
+                    $saveData[$column] = $this->attributes[$column];
+                }
             }
         }
 
@@ -675,10 +726,15 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
                 if (!empty($lastId) && $lastId != 0) {
                     $this->{$primaryKey} = $lastId;
                 }
+                $this->syncOriginal();
                 return true;
             }
         } else {
             // UPDATE record
+            if (empty($saveData)) {
+                $this->syncOriginal();
+                return true;
+            }
             $fields = array_keys($saveData);
             $setStatements = array_map(fn($f) => "`$f` = :$f", $fields);
             
@@ -692,7 +748,11 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             }
             $statement->bindValue(':pk_val', $pkValue);
 
-            return $statement->execute();
+            $executed = $statement->execute();
+            if ($executed) {
+                $this->syncOriginal();
+            }
+            return $executed;
         }
 
         return false;

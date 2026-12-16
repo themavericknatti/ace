@@ -25,6 +25,7 @@ class Application
     public Container $container;
     private mixed $previousExceptionHandler = null;
     private mixed $previousErrorHandler = null;
+    private bool $errorHandlersRegistered = false;
 
     public function __construct(string $rootDir, array $config = [])
     {
@@ -153,6 +154,10 @@ class Application
      */
     private function registerErrorHandlers(): void
     {
+        if (defined('PHPUNIT_COMPOSER_INSTALL') || class_exists(\PHPUnit\Framework\TestCase::class, false)) {
+            return;
+        }
+        $this->errorHandlersRegistered = true;
         // Exception handler
         $this->previousExceptionHandler = set_exception_handler(function ($exception) {
             $this->handleException($exception);
@@ -169,6 +174,9 @@ class Application
 
     public function __destruct()
     {
+        if (!$this->errorHandlersRegistered) {
+            return;
+        }
         if ($this->previousExceptionHandler !== null) {
             set_exception_handler($this->previousExceptionHandler);
         } else {

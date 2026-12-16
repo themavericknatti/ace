@@ -364,4 +364,26 @@ class DatabaseOrmRelationsTest extends TestCase
         // Dynamic property syntax
         $this->assertCount(2, $user->roles);
     }
+
+    public function test_eager_loading_and_dirty_tracking(): void
+    {
+        $this->pdo->exec("
+            INSERT INTO orm_users (id, name, email) VALUES (50, 'Eager One', 'one@example.com');
+            INSERT INTO orm_users (id, name, email) VALUES (51, 'Eager Two', 'two@example.com');
+            INSERT INTO orm_posts (user_id, title, status, views) VALUES (50, 'One Post', 'published', 10);
+        ");
+
+        $users = OrmUser::query()->whereIn('id', [50, 51])->with('posts')->get();
+        $this->assertCount(2, $users);
+        $this->assertCount(1, $users[0]->posts);
+        $this->assertCount(0, $users[1]->posts);
+
+        $user = $users[0];
+        $this->assertFalse($user->isDirty());
+        $user->name = 'Changed Name';
+        $this->assertTrue($user->isDirty('name'));
+        $this->assertSame('Changed Name', $user->getDirty()['name']);
+        $this->assertTrue($user->save());
+        $this->assertFalse($user->isDirty());
+    }
 }

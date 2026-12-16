@@ -32,14 +32,36 @@ class MigrationManager
      */
     private function createMigrationsTable(): void
     {
-        $this->pdo->exec("
-            CREATE TABLE IF NOT EXISTS `migrations` (
-                `id` INT AUTO_INCREMENT PRIMARY KEY,
-                `migration` VARCHAR(255) NOT NULL,
-                `batch` INT NOT NULL,
-                `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-        ");
+        $driver = $this->pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+        if ($driver === 'sqlite') {
+            $sql = "
+                CREATE TABLE IF NOT EXISTS migrations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    migration VARCHAR(255) NOT NULL,
+                    batch INTEGER NOT NULL,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+            ";
+        } elseif ($driver === 'pgsql') {
+            $sql = "
+                CREATE TABLE IF NOT EXISTS migrations (
+                    id SERIAL PRIMARY KEY,
+                    migration VARCHAR(255) NOT NULL,
+                    batch INTEGER NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            ";
+        } else {
+            $sql = "
+                CREATE TABLE IF NOT EXISTS `migrations` (
+                    `id` INT AUTO_INCREMENT PRIMARY KEY,
+                    `migration` VARCHAR(255) NOT NULL,
+                    `batch` INT NOT NULL,
+                    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            ";
+        }
+        $this->pdo->exec($sql);
     }
 
     /**

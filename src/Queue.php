@@ -90,20 +90,21 @@ class Queue
 
         try {
             // Find next job that is available and not currently reserved
-            $stmt = $db->prepare("
+            $expiredAt = date('Y-m-d H:i:s', time() - 300);
+            $lockClause = $db->getDriver() === 'sqlite' ? '' : ' FOR UPDATE';
+            $sql = "
                 SELECT * FROM `jobs`
                 WHERE `queue` = :queue
                   AND `available_at` <= :now
-                  AND (`reserved_at` IS NULL OR `reserved_at` < DATE_SUB(:now2, INTERVAL 300 SECOND))
+                  AND (`reserved_at` IS NULL OR `reserved_at` < :expired_at)
                 ORDER BY `id` ASC
-                LIMIT 1
-                FOR UPDATE
-            ");
+                LIMIT 1" . $lockClause;
+            $stmt = $db->prepare($sql);
 
             $stmt->execute([
                 'queue' => $queue,
                 'now'   => $now,
-                'now2'  => $now,
+                'expired_at' => $expiredAt,
             ]);
 
             $record = $stmt->fetch(\PDO::FETCH_ASSOC);

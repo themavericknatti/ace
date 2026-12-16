@@ -22,6 +22,7 @@ class QueryBuilder
     protected bool $onlyTrashed = false;
     protected bool $forceDeleting = false;
     protected ?string $connection = null;
+    protected array $eagerLoads = [];
 
     protected static array $allowedOperators = [
         '=', '!=', '<>', '<', '<=', '>', '>=', 'LIKE', 'NOT LIKE', 'ILIKE', 'IS', 'IS NOT'
@@ -84,6 +85,20 @@ class QueryBuilder
     public function getDatabase(): ?Database
     {
         return Database::connection($this->connection);
+    }
+
+    /**
+     * Set specific columns to select.
+     * Supports 'id', 'table.column', 'table.*', etc.
+     */
+    public function with(array|string $relations): self
+    {
+        foreach ((array)$relations as $relation) {
+            if (is_string($relation) && $relation !== '') {
+                $this->eagerLoads[] = $relation;
+            }
+        }
+        return $this;
     }
 
     /**
@@ -410,6 +425,21 @@ class QueryBuilder
             $models[] = $model;
         }
 
+        if (!empty($this->eagerLoads) && !empty($models)) {
+            foreach ($this->eagerLoads as $relationName) {
+                $relation = null;
+                foreach ($models as $model) {
+                    if (method_exists($model, $relationName)) {
+                        $relation = $model->{$relationName}();
+                        break;
+                    }
+                }
+                if ($relation !== null && method_exists($relation, 'eagerLoad')) {
+                    $relation->eagerLoad($models, $relationName);
+                }
+            }
+        }
+
         return $models;
     }
 
@@ -635,19 +665,15 @@ class QueryBuilder
             }
         }
 
-        $clauses = [];
+        $whereClause = '';
         if (!empty($wheres)) {
-            $clauses[] = '(' . implode(' AND ', $wheres) . ')';
+            $whereClause = '(' . implode(' AND ', $wheres) . ')';
         }
         if (!empty($this->orWheres)) {
-            $clauses[] = '(' . implode(' OR ', $this->orWheres) . ')';
-        }
-
-        $whereClause = '';
-        if (!empty($clauses)) {
-            $whereClause = count($clauses) === 1
-                ? $clauses[0]
-                : '(' . implode(' OR ', $clauses) . ')';
+            $orParts = implode(' OR ', $this->orWheres);
+            $whereClause = $whereClause !== ''
+                ? $whereClause . ' OR ' . $orParts
+                : $orParts;
         }
 
         if ($softDeleteClause !== null) {

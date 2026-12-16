@@ -12,6 +12,7 @@ class Router
     protected array $routes = [];
     protected array $namedRoutes = [];
     protected array $routeMiddlewares = [];
+    protected array $compiledRoutes = [];
     public Request $request;
     public Response $response;
 
@@ -242,20 +243,36 @@ class Router
         $callback = $this->routes[$method][$path] ?? false;
 
         if ($callback === false) {
-            // Check dynamic parameter matches (e.g. /users/{id} or /users/{id?})
             foreach ($this->routes[$method] ?? [] as $route => $routeCallback) {
-                // Convert optional params {param?} to optional regex group
-                $pattern = preg_replace('#/\{([a-zA-Z0-9_]+)\?\}#', '(?:/([^/]+))?', $route);
-                // Convert required params {param} to required regex group
-                $pattern = preg_replace('/\{([a-zA-Z0-9_]+)\}/', '([^/]+)', $pattern);
-                $pattern = "@^" . $pattern . "$@";
-
+                if (!str_contains($route, '{')) {
+                    continue;
+                }
+                [$pattern, $names] = $this->compileRoute($route);
                 if (preg_match($pattern, $path, $matches)) {
-                    array_shift($matches); // Remove the full match
-                    // Replace empty optional matches with null
-                    $matches = array_map(fn($m) => $m === '' ? null : $m, $matches);
+                    $params = [];
+                    foreach ($names as $name) {
+                        $params[$name] = isset($matches[$name]) && $matches[$name] !== '' ? $matches[$name] : null;
+                    }
                     $this->executeRouteMiddlewares($method, $route);
-                    return $this->executeCallback($routeCallback, $matches);
+                    return $this->executeCallback($routeCallback, $params);
+                }
+            }
+
+            foreach ($this->routes as $otherMethod => $otherRoutes) {
+                if ($otherMethod === $method) {
+                    continue;
+                }
+                if (isset($otherRoutes[$path])) {
+                    throw new Exception("Method not allowed", 405);
+                }
+                foreach (array_keys($otherRoutes) as $route) {
+                    if (!str_contains($route, '{')) {
+                        continue;
+                    }
+                    [$pattern] = $this->compileRoute($route);
+                    if (preg_match($pattern, $path)) {
+                        throw new Exception("Method not allowed", 405);
+                    }
                 }
             }
 
@@ -264,6 +281,29 @@ class Router
 
         $this->executeRouteMiddlewares($method, $path);
         return $this->executeCallback($callback);
+    }
+
+    /**
+     * Execute any middlewares registered specifically for this route
+     */
+    protected function compileRoute(string $route): array
+    {
+        if (isset($this->compiledRoutes[$route])) {
+            return $this->compiledRoutes[$route];
+        }
+
+        $names = [];
+        preg_match_all('/\{([a-zA-Z0-9_]+)\??\}/', $route, $matches);
+        $names = $matches[1];
+        $pattern = preg_replace_callback('#/\{([a-zA-Z0-9_]+)\?\}#', function ($match) {
+            return '(?:/(?P<' . $match[1] . '>[^/]+))?';
+        }, $route);
+        $pattern = preg_replace_callback('/\{([a-zA-Z0-9_]+)\}/', function ($match) {
+            return '(?P<' . $match[1] . '>[^/]+)';
+        }, $pattern);
+        $pattern = '@^' . str_replace('/', '\\/', $pattern) . '$@';
+        $this->compiledRoutes[$route] = [$pattern, $names];
+        return [$pattern, $names];
     }
 
     /**
@@ -331,6 +371,49 @@ class Router
         return $this->request;
     }
 
+    protected function resolveCallableArguments(\Reflector $reflection, array $params): array
+    {
+        $parameters = $reflection->getParameters();
+        $arguments = [];
+
+        foreach ($parameters as $parameter) {
+            $name = $parameter->getName();
+            if (array_key_exists($name, $params)) {
+                $arguments[] = $params[$name];
+                continue;
+            }
+
+            $type = $parameter->getType();
+            if ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
+                $typeName = $type->getName();
+                if ($typeName === Request::class || $typeName === 'Ace\\Request') {
+                    $arguments[] = $this->request;
+                    continue;
+                }
+                if (class_exists($typeName) && is_subclass_of($typeName, FormRequest::class)) {
+                    $formRequest = new $typeName($this->request);
+                    $formRequest->validated();
+                    $arguments[] = $formRequest;
+                    continue;
+                }
+                if (class_exists($typeName) || interface_exists($typeName)) {
+                    $arguments[] = Application::$app->container->resolve($typeName);
+                    continue;
+                }
+            }
+
+            if ($parameter->isDefaultValueAvailable()) {
+                $arguments[] = $parameter->getDefaultValue();
+            } elseif ($parameter->isOptional()) {
+                $arguments[] = null;
+            } else {
+                $arguments[] = null;
+            }
+        }
+
+        return $arguments;
+    }
+
     /**
      * Execute route callback (Closure, String View, or Controller Action)
      */
@@ -355,12 +438,10 @@ class Router
                 $middleware->execute($action);
             }
 
-            // Reflect the action method to resolve FormRequest type-hints
+            // Reflect the action method and resolve request, service, and route parameters
             $reflection = new ReflectionMethod($controller, $action);
-            $requestArg = $this->resolveRequestParameter($reflection->getParameters());
-
-            // Call action with the resolved request (FormRequest or base Request)
-            $result = call_user_func_array([$controller, $action], array_merge([$requestArg], $params));
+            $arguments = $this->resolveCallableArguments($reflection, $params);
+            $result = call_user_func_array([$controller, $action], $arguments);
 
             if ($result instanceof JsonResource) {
                 return $result->toResponse($this->request);
@@ -370,11 +451,10 @@ class Router
         }
 
         if (is_callable($callback)) {
-            // Reflect the closure to resolve FormRequest type-hints
+            // Reflect the closure and resolve all injected and route parameters
             $reflection = new ReflectionFunction($callback);
-            $requestArg = $this->resolveRequestParameter($reflection->getParameters());
-
-            $result = call_user_func_array($callback, array_merge([$requestArg], $params));
+            $arguments = $this->resolveCallableArguments($reflection, $params);
+            $result = call_user_func_array($callback, $arguments);
 
             if ($result instanceof JsonResource) {
                 return $result->toResponse($this->request);

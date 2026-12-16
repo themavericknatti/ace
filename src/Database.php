@@ -10,6 +10,12 @@ class Database
     public PDO $pdo;
     protected int $transactionLevel = 0;
     protected static array $connections = [];
+    protected array $tableColumnsCache = [];
+
+    public function getDriver(): string
+    {
+        return $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) ?: 'mysql';
+    }
 
     public function __construct(array $config)
     {
@@ -244,10 +250,28 @@ class Database
      */
     public function getTableColumns(string $table): array
     {
+        if (isset($this->tableColumnsCache[$table])) {
+            return $this->tableColumnsCache[$table];
+        }
         try {
-            $statement = $this->pdo->prepare("DESCRIBE `$table`");
-            $statement->execute();
-            return $statement->fetchAll(PDO::FETCH_COLUMN);
+            $driver = $this->getDriver();
+            if ($driver === 'sqlite') {
+                $statement = $this->pdo->prepare('PRAGMA table_info("' . str_replace('"', '""', $table) . '")');
+                $statement->execute();
+                $columns = array_column($statement->fetchAll(PDO::FETCH_ASSOC), 'name');
+            } elseif ($driver === 'pgsql') {
+                $statement = $this->pdo->prepare(
+                    'SELECT column_name FROM information_schema.columns WHERE table_name = :table ORDER BY ordinal_position'
+                );
+                $statement->execute(['table' => $table]);
+                $columns = $statement->fetchAll(PDO::FETCH_COLUMN);
+            } else {
+                $statement = $this->pdo->prepare("DESCRIBE `$table`");
+                $statement->execute();
+                $columns = $statement->fetchAll(PDO::FETCH_COLUMN);
+            }
+            $this->tableColumnsCache[$table] = $columns;
+            return $columns;
         } catch (Exception $e) {
             // Table might not exist yet
             return [];

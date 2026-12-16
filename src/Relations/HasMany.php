@@ -51,4 +51,32 @@ class HasMany extends Relation
     {
         return $this->query->get();
     }
+
+    public function eagerLoad(array $parents, string $relationName): void
+    {
+        $values = [];
+        foreach ($parents as $parent) {
+            $value = $parent->{$this->localKey};
+            if ($value !== null) {
+                $values[] = $value;
+            }
+        }
+        $values = array_values(array_unique($values));
+        if (empty($values)) {
+            foreach ($parents as $parent) {
+                $parent->setRelation($relationName, []);
+            }
+            return;
+        }
+        $records = $this->relatedClass::query()->onConnection($this->query->getConnectionName())->whereIn($this->foreignKey, $values)->get();
+        $grouped = [];
+        foreach ($records as $record) {
+            $key = (string)$record->{$this->foreignKey};
+            $grouped[$key][] = $record;
+        }
+        foreach ($parents as $parent) {
+            $key = (string)$parent->{$this->localKey};
+            $parent->setRelation($relationName, $grouped[$key] ?? []);
+        }
+    }
 }

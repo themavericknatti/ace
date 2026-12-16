@@ -107,4 +107,16 @@ class RouterTest extends TestCase
         $this->assertEquals('guarded-content', $result);
         $this->assertTrue($ran);
     }
+
+    public function test_method_not_allowed_for_registered_path(): void
+    {
+        $this->router->post('/users', fn() => 'created');
+
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/users';
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionCode(405);
+        $this->router->resolve();
+    }
 }

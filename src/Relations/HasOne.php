@@ -50,4 +50,28 @@ class HasOne extends Relation
     {
         return $this->query->first();
     }
+
+    public function eagerLoad(array $parents, string $relationName): void
+    {
+        $values = [];
+        foreach ($parents as $parent) {
+            $value = $parent->{$this->localKey};
+            if ($value !== null) {
+                $values[] = $value;
+            }
+        }
+        $values = array_values(array_unique($values));
+        $records = $values === [] ? [] : $this->relatedClass::query()->onConnection($this->query->getConnectionName())->whereIn($this->foreignKey, $values)->get();
+        $grouped = [];
+        foreach ($records as $record) {
+            $key = (string)$record->{$this->foreignKey};
+            if (!isset($grouped[$key])) {
+                $grouped[$key] = $record;
+            }
+        }
+        foreach ($parents as $parent) {
+            $key = (string)$parent->{$this->localKey};
+            $parent->setRelation($relationName, $grouped[$key] ?? null);
+        }
+    }
 }
