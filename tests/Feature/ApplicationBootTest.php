@@ -14,12 +14,6 @@ class ApplicationBootTest extends TestCase
         $this->app = new Application(dirname(__DIR__, 2));
     }
 
-    protected function tearDown(): void
-    {
-        restore_error_handler();
-        restore_exception_handler();
-    }
-
     public function test_application_boots_and_core_singletons_registered(): void
     {
         $this->assertInstanceOf(Application::class, Application::$app);
