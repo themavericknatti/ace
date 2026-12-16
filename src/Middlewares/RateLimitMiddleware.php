@@ -21,7 +21,7 @@ class RateLimitMiddleware extends Middleware
 
     protected function run(): void
     {
-        $ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+        $ip = (new \Ace\Request())->ip();
         $key = ($this->prefix ? $this->prefix . ':' : '') . $ip;
         $cacheDir = Application::$ROOT_DIR . '/storage/cache';
         
@@ -29,36 +29,40 @@ class RateLimitMiddleware extends Middleware
             mkdir($cacheDir, 0777, true);
         }
         
-        $cacheFile = $cacheDir . '/rate_limits.json';
-        $data = [];
-        
-        if (file_exists($cacheFile)) {
-            $data = json_decode(file_get_contents($cacheFile), true) ?? [];
-        }
-
         $now = time();
-        
-        // Cleanup old entries
-        foreach ($data as $cacheIp => $info) {
-            if ($now - $info['time'] > $this->window) {
-                unset($data[$cacheIp]);
-            }
+        $cacheFile = $cacheDir . '/rate_limit_' . hash('sha256', $key) . '.json';
+        $handle = fopen($cacheFile, 'c+');
+        if (!$handle) {
+            throw new \RuntimeException('Unable to open rate limit storage.');
         }
 
-        if (isset($data[$key])) {
-            $data[$key]['count']++;
-            if ($data[$key]['count'] > $this->limit) {
-                // Save state and block request
-                file_put_contents($cacheFile, json_encode($data));
-                throw new \Exception("Too Many Requests", 429);
-            }
-        } else {
-            $data[$key] = [
-                'count' => 1,
-                'time' => $now
-            ];
+        flock($handle, LOCK_EX);
+        rewind($handle);
+        $data = json_decode(stream_get_contents($handle), true);
+        $data = is_array($data) ? $data : [];
+
+        if (!isset($data['time']) || $now - (int)$data['time'] >= $this->window) {
+            $data = ['count' => 0, 'time' => $now];
         }
 
-        file_put_contents($cacheFile, json_encode($data));
+        $data['count']++;
+        $remaining = max(0, $this->limit - $data['count']);
+        $retryAfter = max(1, $this->window - ($now - (int)$data['time']));
+
+        ftruncate($handle, 0);
+        rewind($handle);
+        fwrite($handle, json_encode($data));
+        fflush($handle);
+        flock($handle, LOCK_UN);
+        fclose($handle);
+
+        header('X-RateLimit-Limit: ' . $this->limit);
+        header('X-RateLimit-Remaining: ' . $remaining);
+        header('X-RateLimit-Reset: ' . ((int)$data['time'] + $this->window));
+
+        if ($data['count'] > $this->limit) {
+            header('Retry-After: ' . $retryAfter);
+            throw new \Exception("Too Many Requests", 429);
+        }
     }
 }

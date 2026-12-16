@@ -65,6 +65,7 @@ class Firewall
             'ban_duration' => 900,       // 15 minutes in seconds
             'whitelist_ips' => ['127.0.0.1', '::1'],
             'blacklist_ips' => [],
+            'trusted_proxies' => array_values(array_filter(array_map('trim', explode(',', $_ENV['TRUSTED_PROXIES'] ?? '127.0.0.1,::1')))),
             'max_request_size' => 10485760, // 10MB
             'ignored_paths' => [],
         ];
@@ -410,24 +411,7 @@ class Firewall
      */
     public function getClientIp(): string
     {
-        $headers = [
-            'HTTP_CF_CONNECTING_IP',
-            'HTTP_X_FORWARDED_FOR',
-            'HTTP_X_REAL_IP',
-            'REMOTE_ADDR',
-        ];
-
-        foreach ($headers as $header) {
-            if (!empty($_SERVER[$header])) {
-                $ips = explode(',', $_SERVER[$header]);
-                $ip = trim($ips[0]);
-                if (filter_var($ip, FILTER_VALIDATE_IP)) {
-                    return $ip;
-                }
-            }
-        }
-
-        return '127.0.0.1';
+        return (new Request())->ip();
     }
 
     /**
@@ -568,7 +552,7 @@ class Firewall
         // Inspect raw JSON body if request is JSON
         $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
         if (str_contains($contentType, 'application/json')) {
-            $rawBody = (string)@file_get_contents('php://input');
+            $rawBody = (new Request())->getRawRequestContent();
             if (!empty($rawBody)) {
                 $payloads['BODY.raw'] = $rawBody;
                 $decoded = json_decode($rawBody, true);

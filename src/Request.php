@@ -4,6 +4,7 @@ namespace Ace;
 
 class Request
 {
+    protected ?string $rawRequestContent = null;
     /**
      * The validated API key record (set by ApiKeyMiddleware)
      */
@@ -188,7 +189,7 @@ class Request
             // POST carries body for POST, PUT, PATCH, DELETE (via method spoofing)
             $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = file_get_contents('php://input');
+                $rawJson = $this->getRawRequestContent();
                 $decoded = json_decode($rawJson, true);
                 if (is_array($decoded)) {
                     foreach ($decoded as $key => $value) {
@@ -207,7 +208,7 @@ class Request
         if (in_array($actualMethod, ['put', 'patch', 'delete'], true)) {
             $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = file_get_contents('php://input');
+                $rawJson = $this->getRawRequestContent();
                 $decoded = json_decode($rawJson, true);
                 if (is_array($decoded)) {
                     foreach ($decoded as $key => $value) {
@@ -216,7 +217,7 @@ class Request
                 }
             } else {
                 // Parse form-encoded body from php://input for PUT/PATCH/DELETE
-                parse_str(file_get_contents('php://input'), $parsed);
+                parse_str($this->getRawRequestContent(), $parsed);
                 foreach ($parsed as $key => $value) {
                     if ($key === '_method') continue;
                     $body[$key] = $this->sanitize($value);
@@ -244,7 +245,7 @@ class Request
         if ($actualMethod === 'post') {
             $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = file_get_contents('php://input');
+                $rawJson = $this->getRawRequestContent();
                 $decoded = json_decode($rawJson, true);
                 if (is_array($decoded)) {
                     foreach ($decoded as $key => $value) {
@@ -262,7 +263,7 @@ class Request
         if (in_array($actualMethod, ['put', 'patch', 'delete'], true)) {
             $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = file_get_contents('php://input');
+                $rawJson = $this->getRawRequestContent();
                 $decoded = json_decode($rawJson, true);
                 if (is_array($decoded)) {
                     foreach ($decoded as $key => $value) {
@@ -270,7 +271,7 @@ class Request
                     }
                 }
             } else {
-                parse_str(file_get_contents('php://input'), $parsed);
+                parse_str($this->getRawRequestContent(), $parsed);
                 foreach ($parsed as $key => $value) {
                     if ($key === '_method') continue;
                     $body[$key] = $value;
@@ -497,17 +498,84 @@ class Request
      */
     public function ip(): string
     {
-        $ip = $_SERVER['HTTP_CF_CONNECTING_IP']
-            ?? $_SERVER['HTTP_X_FORWARDED_FOR']
-            ?? $_SERVER['REMOTE_ADDR']
-            ?? '127.0.0.1';
+        $remote = $_SERVER['REMOTE_ADDR'] ?? null;
+        $trusted = $this->trustedProxyAddresses();
 
-        // In case of multiple forwarded IPs, take the first one
-        if (str_contains($ip, ',')) {
-            $ip = trim(explode(',', $ip)[0]);
+        if ($remote !== null && !$this->ipMatchesAny($remote, $trusted)) {
+            return filter_var($remote, FILTER_VALIDATE_IP) ? $remote : '127.0.0.1';
         }
 
-        return $ip;
+        foreach (['HTTP_CF_CONNECTING_IP', 'HTTP_X_REAL_IP', 'HTTP_X_FORWARDED_FOR'] as $header) {
+            $value = $_SERVER[$header] ?? null;
+            if (!is_string($value) || trim($value) === '') {
+                continue;
+            }
+            foreach (array_map('trim', explode(',', $value)) as $candidate) {
+                if (filter_var($candidate, FILTER_VALIDATE_IP)) {
+                    return $candidate;
+                }
+            }
+        }
+
+        return filter_var($remote, FILTER_VALIDATE_IP) ? $remote : '127.0.0.1';
+    }
+
+    public function getRawRequestContent(): string
+    {
+        if ($this->rawRequestContent === null) {
+            $this->rawRequestContent = (string)@file_get_contents('php://input');
+        }
+        return $this->rawRequestContent;
+    }
+
+    protected function trustedProxyAddresses(): array
+    {
+        $configured = [];
+        if (isset(Application::$app)) {
+            $configured = Application::$app->config['trusted_proxies'] ?? [];
+        }
+        if (empty($configured)) {
+            $configured = array_values(array_filter(array_map('trim', explode(',', $_ENV['TRUSTED_PROXIES'] ?? '127.0.0.1,::1'))));
+        }
+        return $configured;
+    }
+
+    protected function ipMatchesAny(string $ip, array $trusted): bool
+    {
+        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+        foreach ($trusted as $entry) {
+            if (str_contains($entry, '/')) {
+                if ($this->ipMatchesCidr($ip, $entry)) {
+                    return true;
+                }
+            } elseif (hash_equals($ip, $entry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    protected function ipMatchesCidr(string $ip, string $cidr): bool
+    {
+        [$subnet, $bits] = explode('/', $cidr, 2);
+        $bits = (int)$bits;
+        $ipBin = @inet_pton($ip);
+        $subnetBin = @inet_pton($subnet);
+        if ($ipBin === false || $subnetBin === false || strlen($ipBin) !== strlen($subnetBin)) {
+            return false;
+        }
+        $fullBytes = intdiv($bits, 8);
+        $remainingBits = $bits % 8;
+        if (substr($ipBin, 0, $fullBytes) !== substr($subnetBin, 0, $fullBytes)) {
+            return false;
+        }
+        if ($remainingBits === 0) {
+            return true;
+        }
+        $mask = (0xff << (8 - $remainingBits)) & 0xff;
+        return ((ord($ipBin[$fullBytes]) & $mask) === (ord($subnetBin[$fullBytes]) & $mask));
     }
 
     /**

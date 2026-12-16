@@ -92,6 +92,24 @@ class RequestTest extends TestCase
         $this->assertEquals('203.0.113.195', $request->ip());
     }
 
+    public function test_forwarded_ip_is_ignored_from_untrusted_remote(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '198.51.100.10';
+        $_SERVER['HTTP_X_FORWARDED_FOR'] = '203.0.113.195';
+
+        $request = new Request();
+        $this->assertEquals('198.51.100.10', $request->ip());
+    }
+
+    public function test_forwarded_ip_is_used_from_trusted_proxy(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+        $_SERVER['HTTP_X_FORWARDED_FOR'] = '203.0.113.195';
+
+        $request = new Request();
+        $this->assertEquals('203.0.113.195', $request->ip());
+    }
+
     public function test_xss_auto_sanitization(): void
     {
         $_SERVER['REQUEST_METHOD'] = 'POST';

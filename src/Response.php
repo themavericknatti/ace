@@ -110,8 +110,32 @@ class Response
     public function back(int $statusCode = 302, array $flashData = [], string $fallback = '/'): void
     {
         $referer = $_SERVER['HTTP_REFERER'] ?? null;
-        $target = $referer ?: $fallback;
+        $target = $this->isSafeRedirectTarget($referer) ? $referer : $fallback;
         $this->redirect($target, $statusCode, $flashData);
+    }
+
+    protected function isSafeRedirectTarget(?string $target): bool
+    {
+        if (!$target) {
+            return false;
+        }
+        if (str_starts_with($target, '/') && !str_starts_with($target, '//')) {
+            return true;
+        }
+
+        $appUrl = $_ENV['APP_URL'] ?? Application::$app->config['url'] ?? null;
+        if (!$appUrl) {
+            return false;
+        }
+        $base = parse_url($appUrl);
+        $candidate = parse_url($target);
+        if (!is_array($base) || !is_array($candidate)) {
+            return false;
+        }
+        return isset($candidate['host'], $base['host'])
+            && hash_equals(strtolower($base['host']), strtolower($candidate['host']))
+            && (($base['port'] ?? null) === ($candidate['port'] ?? null))
+            && (($base['scheme'] ?? null) === ($candidate['scheme'] ?? null));
     }
 
     /**
