@@ -119,4 +119,95 @@ class RouterTest extends TestCase
         $this->expectExceptionCode(405);
         $this->router->resolve();
     }
+
+    public function test_inline_parameter_constraints(): void
+    {
+        $this->router->get('/users/{id:\d+}', fn($req, $id) => "User: {$id}");
+
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/users/42';
+        $this->assertEquals('User: 42', $this->router->resolve());
+
+        $_SERVER['REQUEST_URI'] = '/users/abc';
+        try {
+            $this->router->resolve();
+            $this->fail('Expected invalid route parameter to produce a 404.');
+        } catch (\Exception $e) {
+            $this->assertEquals(404, $e->getCode());
+        }
+    }
+
+    public function test_where_parameter_constraints(): void
+    {
+        $this->router->get('/posts/{slug}', fn($req, $slug) => "Slug: {$slug}")
+            ->where('slug', '[a-z0-9-]+');
+
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/posts/hello-world-2';
+        $this->assertEquals('Slug: hello-world-2', $this->router->resolve());
+
+        $_SERVER['REQUEST_URI'] = '/posts/Hello_World';
+        try {
+            $this->router->resolve();
+            $this->fail('Expected invalid route parameter to produce a 404.');
+        } catch (\Exception $e) {
+            $this->assertEquals(404, $e->getCode());
+        }
+    }
+
+    public function test_constrained_optional_parameters(): void
+    {
+        $this->router->get('/files/{name?}', fn($req, $name = null) => $name ?? 'all')
+            ->where('name', '[a-z]+');
+
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/files';
+        $this->assertEquals('all', $this->router->resolve());
+
+        $_SERVER['REQUEST_URI'] = '/files/report';
+        $this->assertEquals('report', $this->router->resolve());
+
+        $_SERVER['REQUEST_URI'] = '/files/123';
+        try {
+            $this->router->resolve();
+            $this->fail('Expected invalid route parameter to produce a 404.');
+        } catch (\Exception $e) {
+            $this->assertEquals(404, $e->getCode());
+        }
+    }
+
+    public function test_prefixed_dynamic_routes_are_indexed_correctly(): void
+    {
+        $this->router->get('/api/v1/orders/{id}', fn($req, $id) => "order:{$id}");
+        $this->router->get('/api/v1/users/{id}', fn($req, $id) => "user:{$id}");
+        $this->router->get('/{slug}', fn($req, $slug) => "slug:{$slug}");
+
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/api/v1/orders/7';
+        $this->assertEquals('order:7', $this->router->resolve());
+
+        $_SERVER['REQUEST_URI'] = '/api/v1/users/8';
+        $this->assertEquals('user:8', $this->router->resolve());
+
+        $_SERVER['REQUEST_URI'] = '/about';
+        $this->assertEquals('slug:about', $this->router->resolve());
+    }
+
+    public function test_head_request_falls_back_to_get_route(): void
+    {
+        $this->router->get('/health', fn() => 'ok');
+
+        $_SERVER['REQUEST_METHOD'] = 'HEAD';
+        $_SERVER['REQUEST_URI'] = '/health';
+        $this->assertEquals('ok', $this->router->resolve());
+    }
+
+    public function test_route_returning_null_is_not_treated_as_not_found(): void
+    {
+        $this->router->get('/empty', fn() => null);
+
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/empty';
+        $this->assertNull($this->router->resolve());
+    }
 }

@@ -12,7 +12,10 @@ class Router
     protected array $routes = [];
     protected array $namedRoutes = [];
     protected array $routeMiddlewares = [];
+    protected array $routeConstraints = [];
     protected array $compiledRoutes = [];
+    protected array $dynamicIndex = [];
+    protected ?array $autoNamedRoutes = null;
     public Request $request;
     public Response $response;
 
@@ -28,7 +31,7 @@ class Router
     public function get(string $path, $callback): Route
     {
         $path = $this->prefixPath($path);
-        $this->routes['get'][$path] = $callback;
+        $this->registerRoute('get', $path, $callback);
         $mw = $this->getGroupMiddlewares();
         if (!empty($mw)) $this->routeMiddlewares["get:$path"] = $mw;
         return new Route($this, 'get', $path, $callback);
@@ -40,7 +43,7 @@ class Router
     public function post(string $path, $callback): Route
     {
         $path = $this->prefixPath($path);
-        $this->routes['post'][$path] = $callback;
+        $this->registerRoute('post', $path, $callback);
         $mw = $this->getGroupMiddlewares();
         if (!empty($mw)) $this->routeMiddlewares["post:$path"] = $mw;
         return new Route($this, 'post', $path, $callback);
@@ -52,7 +55,7 @@ class Router
     public function put(string $path, $callback): Route
     {
         $path = $this->prefixPath($path);
-        $this->routes['put'][$path] = $callback;
+        $this->registerRoute('put', $path, $callback);
         $mw = $this->getGroupMiddlewares();
         if (!empty($mw)) $this->routeMiddlewares["put:$path"] = $mw;
         return new Route($this, 'put', $path, $callback);
@@ -64,7 +67,7 @@ class Router
     public function patch(string $path, $callback): Route
     {
         $path = $this->prefixPath($path);
-        $this->routes['patch'][$path] = $callback;
+        $this->registerRoute('patch', $path, $callback);
         $mw = $this->getGroupMiddlewares();
         if (!empty($mw)) $this->routeMiddlewares["patch:$path"] = $mw;
         return new Route($this, 'patch', $path, $callback);
@@ -76,7 +79,7 @@ class Router
     public function delete(string $path, $callback): Route
     {
         $path = $this->prefixPath($path);
-        $this->routes['delete'][$path] = $callback;
+        $this->registerRoute('delete', $path, $callback);
         $mw = $this->getGroupMiddlewares();
         if (!empty($mw)) $this->routeMiddlewares["delete:$path"] = $mw;
         return new Route($this, 'delete', $path, $callback);
@@ -91,7 +94,7 @@ class Router
         $mw = $this->getGroupMiddlewares();
         foreach ($methods as $method) {
             $method = strtolower($method);
-            $this->routes[$method][$path] = $callback;
+            $this->registerRoute($method, $path, $callback);
             if (!empty($mw)) $this->routeMiddlewares["$method:$path"] = $mw;
         }
         return new Route($this, $methods[0], $path, $callback);
@@ -103,10 +106,18 @@ class Router
     public function options(string $path, $callback): Route
     {
         $path = $this->prefixPath($path);
-        $this->routes['options'][$path] = $callback;
+        $this->registerRoute('options', $path, $callback);
         $mw = $this->getGroupMiddlewares();
         if (!empty($mw)) $this->routeMiddlewares["options:$path"] = $mw;
         return new Route($this, 'options', $path, $callback);
+    }
+
+    protected function registerRoute(string $method, string $path, $callback): void
+    {
+        $this->routes[$method][$path] = $callback;
+        unset($this->compiledRoutes["$method:$path"]);
+        $this->dynamicIndex = [];
+        $this->autoNamedRoutes = null;
     }
 
     /**
@@ -116,6 +127,16 @@ class Router
     {
         $key = strtolower($method) . ':' . $path;
         $this->routeMiddlewares[$key] = array_merge($this->routeMiddlewares[$key] ?? [], $middlewares);
+    }
+
+    /**
+     * Add a regex constraint for a named route parameter.
+     */
+    public function addRouteConstraint(string $method, string $path, string $param, string $constraint): void
+    {
+        $key = strtolower($method) . ':' . $path;
+        $this->routeConstraints[$key][$param] = $constraint;
+        unset($this->compiledRoutes[$key]);
     }
 
     /**
@@ -199,32 +220,213 @@ class Router
 
     public function resolveRouteName(string $name): ?string
     {
-        // 1. Check explicit named routes
         if (isset($this->namedRoutes[$name])) {
             return $this->namedRoutes[$name];
         }
 
-        // 2. Check auto-naming convention in registered routes
-        foreach ($this->routes as $method => $routes) {
-            foreach ($routes as $path => $callback) {
-                // Convention A: with parameter name (e.g. /blog/{id} -> blog.id)
-                $autoNameWithParam = str_replace(['{', '}', '?'], '', $path);
-                $autoNameWithParam = trim($autoNameWithParam, '/');
-                $autoNameWithParam = str_replace('/', '.', $autoNameWithParam);
+        $map = $this->getAutoNamedRoutes();
+        return $map[$name] ?? null;
+    }
 
-                if ($autoNameWithParam === $name) {
-                    return $path;
+    /**
+     * Build a lookup map for convention-based route names (e.g. /blog/{id} -> blog.id, blog).
+     */
+    protected function getAutoNamedRoutes(): array
+    {
+        if ($this->autoNamedRoutes !== null) {
+            return $this->autoNamedRoutes;
+        }
+
+        $map = [];
+        foreach ($this->routes as $routes) {
+            foreach (array_keys($routes) as $path) {
+                $path = (string) $path;
+
+                $withParam = preg_replace('/\{([a-zA-Z0-9_]+)\??(?::(?:[^{}]|\{[^{}]*\})*)?\}/', '$1', $path);
+                $withParam = trim($withParam, '/');
+                $withParam = str_replace('/', '.', $withParam);
+                if ($withParam !== '' && !isset($map[$withParam])) {
+                    $map[$withParam] = $path;
                 }
 
-                // Convention B: without parameter name (e.g. /blog/{id} -> blog)
-                $cleanPath = preg_replace('/\{[a-zA-Z0-9_]+\??\}/', '', $path);
+                $cleanPath = preg_replace('/\{[a-zA-Z0-9_]+\??(?::(?:[^{}]|\{[^{}]*\})*)?\}/', '', $path);
                 $cleanPath = preg_replace('/\/+/', '/', $cleanPath);
-                $autoNameWithoutParam = trim($cleanPath, '/');
-                $autoNameWithoutParam = str_replace('/', '.', $autoNameWithoutParam);
-
-                if ($autoNameWithoutParam === $name) {
-                    return $path;
+                $withoutParam = trim($cleanPath, '/');
+                $withoutParam = str_replace('/', '.', $withoutParam);
+                if ($withoutParam !== '' && !isset($map[$withoutParam])) {
+                    $map[$withoutParam] = $path;
                 }
+            }
+        }
+
+        return $this->autoNamedRoutes = $map;
+    }
+
+    /**
+     * Resolve the request URI and method to a registered route callback.
+     *
+     * Static routes are matched via a hash lookup, dynamic routes via a
+     * literal-prefix index so the regex engine only sees plausible candidates.
+     */
+    public function resolve(): mixed
+    {
+        $path = $this->request->getPath();
+        $method = $this->request->method();
+
+        [$matched, $result] = $this->dispatchMethod($method, $path);
+        if ($matched) {
+            return $result;
+        }
+
+        // HEAD falls back to GET when no explicit HEAD route exists.
+        if ($method === 'head') {
+            [$matched, $result] = $this->dispatchMethod('get', $path);
+            if ($matched) {
+                return $result;
+            }
+        }
+
+        $allowed = [];
+        foreach (array_keys($this->routes) as $otherMethod) {
+            if ($otherMethod === $method) {
+                continue;
+            }
+            if ($this->routeMatchesAny($otherMethod, $path)) {
+                $allowed[] = strtoupper($otherMethod);
+            }
+        }
+
+        if (!empty($allowed)) {
+            if (in_array('GET', $allowed, true) && !in_array('HEAD', $allowed, true)) {
+                $allowed[] = 'HEAD';
+            }
+            $this->response->setHeader('Allow', implode(', ', $allowed));
+            throw new Exception("Method not allowed", 405);
+        }
+
+        throw new Exception("Page not found", 404);
+    }
+
+    /**
+     * Try to dispatch a request for a single method.
+     *
+     * @return array{0: bool, 1: mixed} [matched, result]
+     */
+    protected function dispatchMethod(string $method, string $path): array
+    {
+        if (!isset($this->routes[$method])) {
+            return [false, null];
+        }
+
+        if (array_key_exists($path, $this->routes[$method])) {
+            $this->executeRouteMiddlewares($method, $path);
+            return [true, $this->executeCallback($this->routes[$method][$path])];
+        }
+
+        $match = $this->matchDynamicRoute($method, $path);
+        if ($match !== null) {
+            [$route, $params] = $match;
+            $this->executeRouteMiddlewares($method, $route);
+            return [true, $this->executeCallback($this->routes[$method][$route], $params)];
+        }
+
+        return [false, null];
+    }
+
+    protected function routeMatchesAny(string $method, string $path): bool
+    {
+        if (array_key_exists($path, $this->routes[$method] ?? [])) {
+            return true;
+        }
+        return $this->matchDynamicRoute($method, $path) !== null;
+    }
+
+    protected function getDynamicIndex(string $method): array
+    {
+        if (!isset($this->dynamicIndex[$method])) {
+            $this->dynamicIndex[$method] = $this->buildDynamicIndex($method);
+        }
+        return $this->dynamicIndex[$method];
+    }
+
+    /**
+     * Index dynamic routes by their leading literal path segments.
+     */
+    protected function buildDynamicIndex(string $method): array
+    {
+        $root = ['static' => [], 'routes' => []];
+        $order = 0;
+
+        foreach ($this->routes[$method] ?? [] as $route => $callback) {
+            $order++;
+            $route = (string) $route;
+            if (!str_contains($route, '{')) {
+                continue;
+            }
+
+            $trimmed = trim($route, '/');
+            $segments = $trimmed === '' ? [] : explode('/', $trimmed);
+            $node = &$root;
+
+            foreach ($segments as $segment) {
+                if (str_contains($segment, '{')) {
+                    break;
+                }
+                if (!isset($node['static'][$segment])) {
+                    $node['static'][$segment] = ['static' => [], 'routes' => []];
+                }
+                $node = &$node['static'][$segment];
+            }
+
+            $node['routes'][] = ['path' => $route, 'order' => $order];
+            unset($node);
+        }
+
+        return $root;
+    }
+
+    /**
+     * @return array{0: string, 1: array}|null [routePath, params]
+     */
+    protected function matchDynamicRoute(string $method, string $path): ?array
+    {
+        if (empty($this->routes[$method])) {
+            return null;
+        }
+
+        $node = $this->getDynamicIndex($method);
+        $candidates = $node['routes'];
+        $trimmed = trim($path, '/');
+
+        if ($trimmed !== '') {
+            foreach (explode('/', $trimmed) as $segment) {
+                if (!isset($node['static'][$segment])) {
+                    break;
+                }
+                $node = $node['static'][$segment];
+                foreach ($node['routes'] as $candidate) {
+                    $candidates[] = $candidate;
+                }
+            }
+        }
+
+        if (empty($candidates)) {
+            return null;
+        }
+
+        if (count($candidates) > 1) {
+            usort($candidates, static fn(array $a, array $b): int => $a['order'] <=> $b['order']);
+        }
+
+        foreach ($candidates as $candidate) {
+            $route = $candidate['path'];
+            [$pattern, $names] = $this->compileRoute($method, $route);
+            if (preg_match($pattern, $path, $matches)) {
+                $params = [];
+                foreach ($names as $name) {
+                    $params[$name] = isset($matches[$name]) && $matches[$name] !== '' ? $matches[$name] : null;
+                }
+                return [$route, $params];
             }
         }
 
@@ -232,78 +434,104 @@ class Router
     }
 
     /**
-     * Resolve the request URI and method to a registered route callback
+     * Compile a route path into a regex pattern and parameter list.
+     * Supports {name}, {name?}, inline constraints {name:\d+}, and where() constraints.
      */
-    public function resolve(): mixed
+    protected function compileRoute(string $method, string $route): array
     {
-        $path = $this->request->getPath();
-        $method = $this->request->method();
-
-        // Exact match
-        $callback = $this->routes[$method][$path] ?? false;
-
-        if ($callback === false) {
-            foreach ($this->routes[$method] ?? [] as $route => $routeCallback) {
-                if (!str_contains($route, '{')) {
-                    continue;
-                }
-                [$pattern, $names] = $this->compileRoute($route);
-                if (preg_match($pattern, $path, $matches)) {
-                    $params = [];
-                    foreach ($names as $name) {
-                        $params[$name] = isset($matches[$name]) && $matches[$name] !== '' ? $matches[$name] : null;
-                    }
-                    $this->executeRouteMiddlewares($method, $route);
-                    return $this->executeCallback($routeCallback, $params);
-                }
-            }
-
-            foreach ($this->routes as $otherMethod => $otherRoutes) {
-                if ($otherMethod === $method) {
-                    continue;
-                }
-                if (isset($otherRoutes[$path])) {
-                    throw new Exception("Method not allowed", 405);
-                }
-                foreach (array_keys($otherRoutes) as $route) {
-                    if (!str_contains($route, '{')) {
-                        continue;
-                    }
-                    [$pattern] = $this->compileRoute($route);
-                    if (preg_match($pattern, $path)) {
-                        throw new Exception("Method not allowed", 405);
-                    }
-                }
-            }
-
-            throw new Exception("Page not found", 404);
+        $cacheKey = $method . ':' . $route;
+        if (isset($this->compiledRoutes[$cacheKey])) {
+            return $this->compiledRoutes[$cacheKey];
         }
 
-        $this->executeRouteMiddlewares($method, $path);
-        return $this->executeCallback($callback);
-    }
-
-    /**
-     * Execute any middlewares registered specifically for this route
-     */
-    protected function compileRoute(string $route): array
-    {
-        if (isset($this->compiledRoutes[$route])) {
-            return $this->compiledRoutes[$route];
-        }
-
+        $constraints = $this->routeConstraints[$cacheKey] ?? [];
         $names = [];
-        preg_match_all('/\{([a-zA-Z0-9_]+)\??\}/', $route, $matches);
-        $names = $matches[1];
-        $pattern = preg_replace_callback('#/\{([a-zA-Z0-9_]+)\?\}#', function ($match) {
-            return '(?:/(?P<' . $match[1] . '>[^/]+))?';
-        }, $route);
-        $pattern = preg_replace_callback('/\{([a-zA-Z0-9_]+)\}/', function ($match) {
-            return '(?P<' . $match[1] . '>[^/]+)';
-        }, $pattern);
-        $pattern = '@^' . str_replace('/', '\\/', $pattern) . '$@';
-        $this->compiledRoutes[$route] = [$pattern, $names];
-        return [$pattern, $names];
+        $pattern = '';
+        $literal = '';
+        $len = strlen($route);
+        $i = 0;
+
+        while ($i < $len) {
+            if ($route[$i] !== '{') {
+                $literal .= $route[$i];
+                $i++;
+                continue;
+            }
+
+            $depth = 0;
+            $end = -1;
+            for ($j = $i; $j < $len; $j++) {
+                if ($route[$j] === '{') {
+                    $depth++;
+                } elseif ($route[$j] === '}') {
+                    $depth--;
+                    if ($depth === 0) {
+                        $end = $j;
+                        break;
+                    }
+                }
+            }
+
+            if ($end === -1) {
+                $literal .= '{';
+                $i++;
+                continue;
+            }
+
+            $content = substr($route, $i + 1, $end - $i - 1);
+            $colon = strpos($content, ':');
+            if ($colon === false) {
+                $name = $content;
+                $constraint = null;
+            } else {
+                $name = substr($content, 0, $colon);
+                $constraint = substr($content, $colon + 1);
+            }
+
+            $optional = false;
+            if (str_ends_with($name, '?')) {
+                $optional = true;
+                $name = substr($name, 0, -1);
+            }
+
+            if (!preg_match('/^[a-zA-Z0-9_]+$/', $name)) {
+                $literal .= substr($route, $i, $end - $i + 1);
+                $i = $end + 1;
+                continue;
+            }
+
+            if ($literal !== '') {
+                $pattern .= preg_quote($literal, '#');
+                $literal = '';
+            }
+
+            if ($constraint === null || $constraint === '') {
+                $constraint = $constraints[$name] ?? '[^/]+';
+            }
+            $constraint = preg_replace('/(?<!\\\\)#/', '\\#', $constraint);
+
+            $names[] = $name;
+            if ($optional) {
+                if (str_ends_with($pattern, '/')) {
+                    $pattern = substr($pattern, 0, -1);
+                    $pattern .= '(?:/(?P<' . $name . '>' . $constraint . '))?';
+                } else {
+                    $pattern .= '(?:(?P<' . $name . '>' . $constraint . '))?';
+                }
+            } else {
+                $pattern .= '(?P<' . $name . '>' . $constraint . ')';
+            }
+
+            $i = $end + 1;
+        }
+
+        if ($literal !== '') {
+            $pattern .= preg_quote($literal, '#');
+        }
+
+        $compiled = ['#^' . $pattern . '$#', $names];
+        $this->compiledRoutes[$cacheKey] = $compiled;
+        return $compiled;
     }
 
     /**

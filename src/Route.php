@@ -48,4 +48,13 @@ class Route
         $this->router->addRouteMiddleware($this->method, $this->path, $flattened);
         return $this;
     }
+
+    /**
+     * Constrain a named route parameter with a regex, e.g. ->where('id', '\d+').
+     */
+    public function where(string $param, string $constraint): self
+    {
+        $this->router->addRouteConstraint($this->method, $this->path, $param, $constraint);
+        return $this;
+    }
 }

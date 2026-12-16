@@ -318,7 +318,10 @@ class Application
                 (new \Ace\Middlewares\CsrfMiddleware())->execute('');
             }
 
-            echo $this->router->resolve();
+            $result = $this->router->resolve();
+            if ($this->request->method() !== 'head') {
+                echo $result;
+            }
             ob_end_flush();
         } catch (\Throwable $e) {
             $this->handleException($e);

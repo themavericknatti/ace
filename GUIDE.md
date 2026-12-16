@@ -192,12 +192,24 @@ $router->get('/dashboard', [DashboardController::class, 'index'])
     ->name('dashboard')
     ->middleware([AuthMiddleware::class]);
 
-// Route groups with shared middleware
-$router->group(['middleware' => [AuthMiddleware::class]], function ($router) {
+// Route groups with shared prefix and middleware
+$router->group('/account', function ($router) {
     $router->get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     $router->put('/profile', [ProfileController::class, 'update'])->name('profile.update');
-});
+}, [AuthMiddleware::class]);
+
+// Parameter constraints (inline or fluent)
+$router->get('/users/{id:\d+}', [UserController::class, 'show'])->name('users.show');
+$router->get('/posts/{slug}', [PostController::class, 'show'])
+    ->where('slug', '[a-z0-9-]+')
+    ->name('posts.show');
 ```
+
+**Router behavior:**
+- Static routes use a direct hash lookup; dynamic routes are indexed by literal prefix before regex matching, keeping dispatch fast as route count grows.
+- Inline constraints (`{id:\d+}`) and `->where('param', 'regex')` restrict parameter matching; optional parameters (`{slug?}`) are also supported with constraints.
+- `HEAD` requests automatically fall back to the matching `GET` route when no explicit `HEAD` route exists.
+- Method mismatches return `405` with an `Allow` header; unmatched paths return `404`.
 
 **URL Generation in Views:**
 ```php
