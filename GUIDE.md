@@ -437,10 +437,11 @@ public function store(Request $request): void
 |------|--------|-------------|
 | `required` | `'required'` | Field must not be empty |
 | `email` | `'email'` | Must be valid email |
-| `min` | `'min:3'` | Minimum length (string) or value (numeric) |
-| `max` | `'max:255'` | Maximum length or value |
-| `numeric` | `'numeric'` | Must be a number |
-| `integer` | `'integer'` | Must be an integer |
+| `min` | `'min:3'` | Minimum length (string) or value (numeric; precision-safe) |
+| `max` | `'max:255'` | Maximum length or value (numeric; precision-safe) |
+| `numeric` | `'numeric'` | Must be a number (int, finite float, or numeric string; rejects booleans/arrays) |
+| `integer` | `'integer'` | Must be an integer (int or signed digit string; rejects floats/booleans) |
+| `decimal` | `'decimal'`, `'decimal:2'`, `'decimal:1,2'` | Must be a decimal number with optional exact or min/max decimal places |
 | `boolean` | `'boolean'` | Must be true/false/0/1 |
 | `url` | `'url'` | Must be valid URL |
 | `date` | `'date'` | Must be parsable date |

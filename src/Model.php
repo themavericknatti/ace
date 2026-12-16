@@ -16,6 +16,8 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     public const RULE_EXISTS = 'exists';
     public const RULE_DATE = 'date';
     public const RULE_NUMERIC = 'numeric';
+    public const RULE_INTEGER = 'integer';
+    public const RULE_DECIMAL = 'decimal';
     public const RULE_IN = 'in';
     public const RULE_BOOLEAN = 'boolean';
     public const RULE_URL = 'url';
@@ -516,8 +518,16 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
                     }
                 }
 
-                if ($ruleName === self::RULE_NUMERIC && !empty($value) && !is_numeric($value)) {
+                if ($ruleName === self::RULE_NUMERIC && $value !== null && $value !== '' && !Validator::isNumericValue($value)) {
                     $this->addErrorForRule($attribute, self::RULE_NUMERIC);
+                }
+
+                if (($ruleName === self::RULE_INTEGER || $ruleName === 'int') && $value !== null && $value !== '' && !Validator::isIntegerValue($value)) {
+                    $this->addErrorForRule($attribute, self::RULE_INTEGER);
+                }
+
+                if ($ruleName === self::RULE_DECIMAL && $value !== null && $value !== '' && !Validator::isDecimalValue($value)) {
+                    $this->addErrorForRule($attribute, self::RULE_DECIMAL);
                 }
 
                 if ($ruleName === self::RULE_IN && !empty($value)) {
@@ -641,6 +651,8 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             self::RULE_EXISTS => 'The selected {column} does not exist in {table}',
             self::RULE_DATE => 'This field must be a valid date',
             self::RULE_NUMERIC => 'This field must be a number',
+            self::RULE_INTEGER => 'This field must be an integer',
+            self::RULE_DECIMAL => 'This field must be a decimal number',
             self::RULE_IN => 'This field must be one of: {values}',
             self::RULE_BOOLEAN => 'This field must be true or false',
             self::RULE_URL => 'This field must be a valid URL',

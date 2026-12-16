@@ -173,6 +173,162 @@ class Validator
     }
 
     /**
+     * Strict numeric check that also rejects booleans, arrays, and non-finite floats.
+     */
+    public static function isNumericValue(mixed $value): bool
+    {
+        if (is_int($value)) {
+            return true;
+        }
+        if (is_float($value)) {
+            return is_finite($value);
+        }
+        if (!is_string($value)) {
+            return false;
+        }
+
+        $trimmed = trim($value);
+        return $trimmed !== ''
+            && (bool) preg_match('/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/', $trimmed);
+    }
+
+    /**
+     * Strict integer check (actual int or signed digit string; rejects floats/booleans).
+     */
+    public static function isIntegerValue(mixed $value): bool
+    {
+        if (is_int($value)) {
+            return true;
+        }
+        if (!is_string($value)) {
+            return false;
+        }
+
+        return (bool) preg_match('/^[+-]?\d+$/', trim($value));
+    }
+
+    /**
+     * Decimal check with optional exact or range decimal-place constraints.
+     */
+    public static function isDecimalValue(mixed $value, ?int $minPlaces = null, ?int $maxPlaces = null): bool
+    {
+        if (is_int($value)) {
+            $str = (string) $value;
+        } elseif (is_float($value)) {
+            if (!is_finite($value)) {
+                return false;
+            }
+            $str = rtrim(rtrim(sprintf('%.14F', $value), '0'), '.');
+        } elseif (is_string($value)) {
+            $str = trim($value);
+        } else {
+            return false;
+        }
+
+        if (!preg_match('/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/', $str)) {
+            return false;
+        }
+
+        $places = 0;
+        if (str_contains($str, '.')) {
+            $places = strlen(substr($str, strpos($str, '.') + 1));
+        }
+
+        if ($minPlaces !== null && $places < $minPlaces) {
+            return false;
+        }
+        if ($maxPlaces !== null && $places > $maxPlaces) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Compare two numeric values without float precision loss.
+     * Returns -1, 0, 1, or null when either value is not numeric.
+     */
+    public static function compareNumeric(mixed $a, mixed $b): ?int
+    {
+        $na = self::normalizeNumeric($a);
+        $nb = self::normalizeNumeric($b);
+        if ($na === null || $nb === null) {
+            return null;
+        }
+
+        if ($na['sign'] !== $nb['sign']) {
+            return $na['sign'] <=> $nb['sign'];
+        }
+        if ($na['sign'] === 0) {
+            return 0;
+        }
+
+        $cmp = $na['magnitude'] <=> $nb['magnitude'];
+        if ($cmp === 0) {
+            $len = max(strlen($na['digits']), strlen($nb['digits']));
+            $da = str_pad($na['digits'], $len, '0');
+            $db = str_pad($nb['digits'], $len, '0');
+            $strCmp = strcmp($da, $db);
+            $cmp = $strCmp < 0 ? -1 : ($strCmp > 0 ? 1 : 0);
+        }
+
+        return $na['sign'] * $cmp;
+    }
+
+    /**
+     * @return array{sign: int, magnitude: int, digits: string}|null
+     */
+    protected static function normalizeNumeric(mixed $value): ?array
+    {
+        if (is_int($value)) {
+            $str = (string) $value;
+        } elseif (is_float($value)) {
+            if (!is_finite($value)) {
+                return null;
+            }
+            $str = sprintf('%.17G', $value);
+        } elseif (is_string($value)) {
+            $str = trim($value);
+        } else {
+            return null;
+        }
+
+        if (!preg_match('/^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/', $str, $m)) {
+            return null;
+        }
+
+        $sign = ($m[1] ?? '') === '-' ? -1 : 1;
+        $intPart = $m[2] ?? '';
+        $fracPart = $m[3] ?? '';
+        if (($m[4] ?? '') !== '') {
+            $intPart = '0';
+            $fracPart = $m[4];
+        }
+        if ($intPart === '') {
+            $intPart = '0';
+        }
+
+        $exp = isset($m[5]) && $m[5] !== '' ? (int) $m[5] : 0;
+        $digits = $intPart . $fracPart;
+        $pointPos = strlen($intPart) + $exp;
+
+        $leading = strspn($digits, '0');
+        if ($leading === strlen($digits)) {
+            return ['sign' => 0, 'magnitude' => 0, 'digits' => '0'];
+        }
+
+        $digits = substr($digits, $leading);
+        $pointPos -= $leading;
+        $digits = rtrim($digits, '0');
+
+        return [
+            'sign' => $sign,
+            'magnitude' => $pointPos - 1,
+            'digits' => $digits,
+        ];
+    }
+
+    /**
      * Check a single validation rule.
      */
     protected function checkRule(string $attribute, mixed $value, string $rule, array $params): bool
@@ -180,10 +336,15 @@ class Validator
         return match ($rule) {
             'required' => $value !== null && $value !== '' && (!is_array($value) || !empty($value)),
             'email'    => filter_var($value, FILTER_VALIDATE_EMAIL) !== false,
-            'min'      => $this->validateMin($value, (float)($params[0] ?? 0)),
-            'max'      => $this->validateMax($value, (float)($params[0] ?? INF)),
-            'numeric'  => is_numeric($value),
-            'integer', 'int' => filter_var($value, FILTER_VALIDATE_INT) !== false,
+            'min'      => $this->validateMin($value, $params[0] ?? '0'),
+            'max'      => $this->validateMax($value, $params[0] ?? null),
+            'numeric'  => self::isNumericValue($value),
+            'integer', 'int' => self::isIntegerValue($value),
+            'decimal'  => self::isDecimalValue(
+                $value,
+                isset($params[0]) ? (int) $params[0] : null,
+                isset($params[1]) ? (int) $params[1] : (isset($params[0]) ? (int) $params[0] : null)
+            ),
             'boolean', 'bool' => in_array($value, [true, false, 0, 1, '0', '1', 'true', 'false'], true),
             'url'      => filter_var($value, FILTER_VALIDATE_URL) !== false,
             'date'     => strtotime((string)$value) !== false,
@@ -201,26 +362,35 @@ class Validator
         };
     }
 
-    protected function validateMin(mixed $value, float $min): bool
+    protected function validateMin(mixed $value, mixed $min): bool
     {
-        if (is_numeric($value)) {
-            return (float)$value >= $min;
+        if (self::isNumericValue($value)) {
+            $cmp = self::compareNumeric($value, $min);
+            return $cmp !== null && $cmp >= 0;
         }
         if (is_array($value)) {
-            return count($value) >= $min;
+            $cmp = self::compareNumeric(count($value), $min);
+            return $cmp !== null && $cmp >= 0;
         }
-        return mb_strlen((string)$value) >= $min;
+        $cmp = self::compareNumeric(mb_strlen((string) $value), $min);
+        return $cmp !== null && $cmp >= 0;
     }
 
-    protected function validateMax(mixed $value, float $max): bool
+    protected function validateMax(mixed $value, mixed $max): bool
     {
-        if (is_numeric($value)) {
-            return (float)$value <= $max;
+        if ($max === null || $max === '') {
+            return true;
+        }
+        if (self::isNumericValue($value)) {
+            $cmp = self::compareNumeric($value, $max);
+            return $cmp !== null && $cmp <= 0;
         }
         if (is_array($value)) {
-            return count($value) <= $max;
+            $cmp = self::compareNumeric(count($value), $max);
+            return $cmp !== null && $cmp <= 0;
         }
-        return mb_strlen((string)$value) <= $max;
+        $cmp = self::compareNumeric(mb_strlen((string) $value), $max);
+        return $cmp !== null && $cmp <= 0;
     }
 
     protected function validateUnique(string $attribute, mixed $value, array $params): bool
@@ -293,6 +463,7 @@ class Validator
                 'max'      => "The {$label} may not be greater than " . ($params[0] ?? '') . " characters/units.",
                 'numeric'  => "The {$label} must be a number.",
                 'integer', 'int' => "The {$label} must be an integer.",
+                'decimal'  => "The {$label} must be a valid decimal number.",
                 'boolean', 'bool' => "The {$label} must be true or false.",
                 'url'      => "The {$label} must be a valid URL.",
                 'date'     => "The {$label} must be a valid date.",
