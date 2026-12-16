@@ -218,7 +218,6 @@ class FirewallTest extends TestCase
         // Record violations to trigger auto-ban (threshold = 3)
         $ref = new \ReflectionClass($this->firewall);
         $method = $ref->getMethod('recordViolation');
-        $method->setAccessible(true);
 
         $method->invoke($this->firewall, $testIp, Firewall::THREAT_SQL_INJECTION, 'Test attempt 1');
         $this->assertFalse($this->firewall->isIpBanned($testIp));

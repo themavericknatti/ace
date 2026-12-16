@@ -15,12 +15,8 @@ class SecurityHeadersMiddleware extends Middleware
         $isApi = str_starts_with($path, '/api/') || str_starts_with($path, 'api/');
         $isEmbed = str_starts_with($path, '/embed/') || str_starts_with($path, 'embed/');
 
-        // API endpoints: Enable Cross-Origin Resource Sharing (CORS) for external domains
+        // CORS is handled by CorsMiddleware for API routes.
         if ($isApi) {
-            header('Access-Control-Allow-Origin: *');
-            header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-            header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-Evently-Key');
-            header('Access-Control-Max-Age: 86400');
             header('X-Content-Type-Options: nosniff');
             return;
         }

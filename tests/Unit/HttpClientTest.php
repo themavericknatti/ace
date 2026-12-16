@@ -68,7 +68,6 @@ class HttpClientTest extends TestCase
         $ref = new \ReflectionClass($client);
 
         $headersProp = $ref->getProperty('headers');
-        $headersProp->setAccessible(true);
         $headers = $headersProp->getValue($client);
 
         $this->assertEquals('secret-123', $headers['X-Api-Key']);
@@ -78,11 +77,9 @@ class HttpClientTest extends TestCase
         $this->assertEquals('application/json', $headers['Accept']);
 
         $timeoutProp = $ref->getProperty('timeout');
-        $timeoutProp->setAccessible(true);
         $this->assertEquals(15, $timeoutProp->getValue($client));
 
         $retriesProp = $ref->getProperty('retries');
-        $retriesProp->setAccessible(true);
         $this->assertEquals(3, $retriesProp->getValue($client));
     }
 
@@ -94,7 +91,6 @@ class HttpClientTest extends TestCase
 
         $ref = new \ReflectionClass($client);
         $headersProp = $ref->getProperty('headers');
-        $headersProp->setAccessible(true);
         $headers = $headersProp->getValue($client);
 
         $this->assertEquals('Basic ' . base64_encode('myuser:mypassword'), $headers['Authorization']);

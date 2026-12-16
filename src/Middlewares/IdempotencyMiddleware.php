@@ -77,7 +77,7 @@ class IdempotencyMiddleware extends Middleware
             $scope = 'key_' . ($apiKey['prefix'] ?? $apiKey['id']);
         } elseif ($user = Application::$app->user) {
             $scope = 'user_' . ($user->id ?? 'auth');
-        } elseif ($userId = Application::$app->session->get('user_id')) {
+        } elseif ($userId = Application::$app->session->get('user')) {
             $scope = 'user_' . $userId;
         }
 
@@ -139,7 +139,14 @@ class IdempotencyMiddleware extends Middleware
             $statusCode = http_response_code() ?: 200;
             // Only cache successful or client error responses (2xx, 4xx). Do not cache 5xx server crashes.
             if ($statusCode < 500) {
-                $manager->complete($key, $scope, $statusCode, $buffer, headers_list() ? [] : []);
+                $headers = [];
+                foreach (headers_list() as $headerLine) {
+                    $parts = explode(':', $headerLine, 2);
+                    if (count($parts) === 2) {
+                        $headers[trim($parts[0])] = trim($parts[1]);
+                    }
+                }
+                $manager->complete($key, $scope, $statusCode, $buffer, $headers);
             }
             return $buffer;
         });

@@ -23,6 +23,8 @@ class Application
     public ?Model $user = null;
     public array $config = [];
     public Container $container;
+    private mixed $previousExceptionHandler = null;
+    private mixed $previousErrorHandler = null;
 
     public function __construct(string $rootDir, array $config = [])
     {
@@ -152,17 +154,32 @@ class Application
     private function registerErrorHandlers(): void
     {
         // Exception handler
-        set_exception_handler(function ($exception) {
+        $this->previousExceptionHandler = set_exception_handler(function ($exception) {
             $this->handleException($exception);
         });
 
         // Error handler (convert PHP errors to ErrorException)
-        set_error_handler(function ($severity, $message, $file, $line) {
+        $this->previousErrorHandler = set_error_handler(function ($severity, $message, $file, $line) {
             if (!(error_reporting() & $severity)) {
                 return;
             }
             throw new \ErrorException($message, 0, $severity, $file, $line);
         });
+    }
+
+    public function __destruct()
+    {
+        if ($this->previousExceptionHandler !== null) {
+            set_exception_handler($this->previousExceptionHandler);
+        } else {
+            restore_exception_handler();
+        }
+
+        if ($this->previousErrorHandler !== null) {
+            set_error_handler($this->previousErrorHandler);
+        } else {
+            restore_error_handler();
+        }
     }
 
     /**
@@ -195,8 +212,10 @@ class Application
         }
 
         // Check if debug mode is active (via APP_DEBUG=true or APP_ENV=development)
-        $isDebug = in_array(strtolower((string)($_ENV['APP_DEBUG'] ?? '')), ['true', '1', 'yes', 'on'], true)
-            || ($_ENV['APP_ENV'] ?? 'development') === 'development';
+        $isDebug = (bool)($this->config['debug'] ?? (
+            in_array(strtolower((string)($_ENV['APP_DEBUG'] ?? '')), ['true', '1', 'yes', 'on'], true)
+            || ($_ENV['APP_ENV'] ?? 'development') === 'development'
+        ));
 
         $isJson = str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
             || str_contains($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '', 'XMLHttpRequest')
@@ -206,7 +225,7 @@ class Application
             header('Content-Type: application/json');
             echo json_encode([
                 'success' => false,
-                'message' => $exception->getMessage(),
+                'message' => $isDebug ? $exception->getMessage() : 'An internal server error occurred.',
                 'code' => $code,
                 'errorId' => $errorId
             ]);
@@ -282,6 +301,9 @@ class Application
             (new \Ace\Middlewares\FirewallMiddleware())->execute('');
             (new \Ace\Middlewares\SecurityHeadersMiddleware())->execute('');
             (new \Ace\Middlewares\RateLimitMiddleware())->execute('');
+            if ($this->isApiRequest) {
+                (new \Ace\Middlewares\CorsMiddleware())->execute('');
+            }
 
             // Skip CSRF verification for API routes (they use API key auth instead)
             if (!$this->isApiRequest) {
@@ -447,13 +469,13 @@ class Application
         // Find token in db
         $stmt = $this->db->prepare("
             SELECT * FROM remember_tokens
-            WHERE user_id = :user_id AND token_hash = :token_hash AND expires_at > NOW()
+            WHERE user_id = :user_id AND token_hash = :token_hash
             LIMIT 1
         ");
         $stmt->execute(['user_id' => $userId, 'token_hash' => $tokenHash]);
         $record = $stmt->fetch();
 
-        if ($record) {
+        if ($record && strtotime((string)$record['expires_at']) > time()) {
             $userModel = new $userClass();
             $user = $userModel::findOne([$userModel->primaryKey() => $userId]);
             if ($user) {
@@ -515,7 +537,7 @@ class Application
     /**
      * Clear remember cookie and remove token from db
      */
-    private function clearRememberMeCookie(?int $userId = null, ?string $tokenHash = null): void
+    private function clearRememberMeCookie(int|string|null $userId = null, ?string $tokenHash = null): void
     {
         // Remove from db if specified
         if ($this->db) {

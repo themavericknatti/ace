@@ -333,7 +333,6 @@ class QueryBuilder
         $ref = new \ReflectionClass($this->modelClass);
         if ($ref->hasProperty('softDelete')) {
             $prop = $ref->getProperty('softDelete');
-            $prop->setAccessible(true);
             $instance = $ref->newInstanceWithoutConstructor();
             return (bool)$prop->getValue($instance);
         }
@@ -622,7 +621,7 @@ class QueryBuilder
     protected function compileWheres(): string
     {
         $wheres = $this->wheres;
-
+        $softDeleteClause = null;
         if ($this->isModelSoftDelete()) {
             $deletedAtCol = defined("{$this->modelClass}::DELETED_AT")
                 ? constant("{$this->modelClass}::DELETED_AT")
@@ -630,21 +629,34 @@ class QueryBuilder
             $wrappedCol = "`{$this->table}`.`{$deletedAtCol}`";
 
             if ($this->onlyTrashed) {
-                $wheres[] = "{$wrappedCol} IS NOT NULL";
+                $softDeleteClause = "{$wrappedCol} IS NOT NULL";
             } elseif (!$this->withTrashed) {
-                $wheres[] = "{$wrappedCol} IS NULL";
+                $softDeleteClause = "{$wrappedCol} IS NULL";
             }
         }
 
-        $whereParts = [];
+        $clauses = [];
         if (!empty($wheres)) {
-            $whereParts[] = '(' . implode(' AND ', $wheres) . ')';
+            $clauses[] = '(' . implode(' AND ', $wheres) . ')';
         }
-        foreach ($this->orWheres as $orWhere) {
-            $whereParts[] = $orWhere;
+        if (!empty($this->orWheres)) {
+            $clauses[] = '(' . implode(' OR ', $this->orWheres) . ')';
         }
 
-        return implode(' OR ', $whereParts);
+        $whereClause = '';
+        if (!empty($clauses)) {
+            $whereClause = count($clauses) === 1
+                ? $clauses[0]
+                : '(' . implode(' OR ', $clauses) . ')';
+        }
+
+        if ($softDeleteClause !== null) {
+            $whereClause = $whereClause !== ''
+                ? '(' . $whereClause . ') AND ' . $softDeleteClause
+                : $softDeleteClause;
+        }
+
+        return $whereClause;
     }
 
     /**

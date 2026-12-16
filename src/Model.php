@@ -703,37 +703,12 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
      */
     public static function findOne(array $where): ?static
     {
-        $tableName = static::tableName();
-        $db = Application::$app->db;
-        
-        if (!$db) {
-            return null;
+        $query = static::query();
+        foreach ($where as $column => $value) {
+            $query->where((string)$column, $value);
         }
-
-        $sql = "SELECT * FROM `$tableName`";
-        if (!empty($where)) {
-            $sql .= " WHERE ";
-            $attributes = array_keys($where);
-            $whereParts = array_map(fn($attr) => "`$attr` = :$attr", $attributes);
-            $sql .= implode(' AND ', $whereParts);
-        }
-        $sql .= " LIMIT 1";
-
-        $statement = $db->prepare($sql);
-        foreach ($where as $key => $value) {
-            $statement->bindValue(":$key", $value);
-        }
-
-        $statement->execute();
-        $record = $statement->fetch();
-
-        if (!$record) {
-            return null;
-        }
-
-        $model = new static();
-        $model->forceFill($record);
-        return $model;
+        $records = $query->limit(1)->get();
+        return $records[0] ?? null;
     }
 
     /**
@@ -741,66 +716,22 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
      */
     public static function find(array $where = [], array $options = []): array
     {
-        $tableName = static::tableName();
-        $db = Application::$app->db;
-
-        if (!$db) {
-            return [];
+        $query = static::query();
+        foreach ($where as $column => $value) {
+            $query->where((string)$column, $value);
         }
-
-        $sql = "SELECT * FROM `$tableName`";
-        if (!empty($where)) {
-            $sql .= " WHERE ";
-            $whereParts = [];
-            foreach (array_keys($where) as $attr) {
-                $cleanAttr = preg_replace('/[^a-zA-Z0-9_.]/', '', $attr);
-                if (str_contains($cleanAttr, '.')) {
-                    [$tbl, $col] = explode('.', $cleanAttr, 2);
-                    $whereParts[] = "`$tbl`.`$col` = :$cleanAttr";
-                } else {
-                    $whereParts[] = "`$cleanAttr` = :$cleanAttr";
-                }
-            }
-            $sql .= implode(' AND ', $whereParts);
-        }
-
         if (!empty($options['order_by'])) {
             $orderParts = explode(' ', trim((string)$options['order_by']));
-            $orderCol = preg_replace('/[^a-zA-Z0-9_.]/', '', $orderParts[0]);
             $orderDir = (isset($orderParts[1]) && strtoupper(trim($orderParts[1])) === 'DESC') ? 'DESC' : 'ASC';
-            if ($orderCol !== '') {
-                if (str_contains($orderCol, '.')) {
-                    [$tbl, $col] = explode('.', $orderCol, 2);
-                    $sql .= " ORDER BY `$tbl`.`$col` $orderDir";
-                } else {
-                    $sql .= " ORDER BY `$orderCol` $orderDir";
-                }
-            }
+            $query->orderBy($orderParts[0], $orderDir);
         }
-
         if (isset($options['limit'])) {
-            $sql .= " LIMIT " . (int)$options['limit'];
+            $query->limit((int)$options['limit']);
         }
         if (isset($options['offset'])) {
-            $sql .= " OFFSET " . (int)$options['offset'];
+            $query->offset((int)$options['offset']);
         }
-
-        $statement = $db->prepare($sql);
-        foreach ($where as $key => $value) {
-            $statement->bindValue(":$key", $value);
-        }
-
-        $statement->execute();
-        $records = $statement->fetchAll();
-
-        $models = [];
-        foreach ($records as $record) {
-            $model = new static();
-            $model->forceFill($record);
-            $models[] = $model;
-        }
-
-        return $models;
+        return $query->get();
     }
 
     public static function all(): array
@@ -1158,28 +1089,11 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
      */
     public static function count(array $where = []): int
     {
-        $tableName = static::tableName();
-        $db = Application::$app->db;
-
-        if (!$db) {
-            return 0;
+        $query = static::query();
+        foreach ($where as $column => $value) {
+            $query->where((string)$column, $value);
         }
-
-        $sql = "SELECT COUNT(*) FROM `$tableName`";
-        if (!empty($where)) {
-            $sql .= " WHERE ";
-            $attributes = array_keys($where);
-            $whereParts = array_map(fn($attr) => "`$attr` = :$attr", $attributes);
-            $sql .= implode(' AND ', $whereParts);
-        }
-
-        $statement = $db->prepare($sql);
-        foreach ($where as $key => $value) {
-            $statement->bindValue(":$key", $value);
-        }
-
-        $statement->execute();
-        return (int)$statement->fetchColumn();
+        return $query->count();
     }
 
     /**

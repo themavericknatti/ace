@@ -238,18 +238,6 @@ class Router
         $path = $this->request->getPath();
         $method = $this->request->method();
 
-        // Handle CORS OPTIONS preflight automatically for external API callers
-        if ($method === 'options') {
-            if (!headers_sent()) {
-                header("Access-Control-Allow-Origin: *");
-                header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
-                header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-Evently-Key");
-                header("Access-Control-Max-Age: 86400");
-            }
-            http_response_code(204);
-            exit;
-        }
-
         // Exact match
         $callback = $this->routes[$method][$path] ?? false;
 

@@ -46,7 +46,6 @@ class ViewViteAndFormDirectivesTest extends TestCase
     {
         $ref = new \ReflectionClass($this->view);
         $method = $ref->getMethod('compileString');
-        $method->setAccessible(true);
 
         $template = '<input type="checkbox" @checked($isActive)>' .
                     '<option @selected($role === "admin")>Admin</option>' .
@@ -67,7 +66,6 @@ class ViewViteAndFormDirectivesTest extends TestCase
     {
         $ref = new \ReflectionClass($this->view);
         $method = $ref->getMethod('compileString');
-        $method->setAccessible(true);
 
         $template = "@vite('resources/css/app.css', 'resources/js/app.js')";
         $compiled = $method->invoke($this->view, $template);
