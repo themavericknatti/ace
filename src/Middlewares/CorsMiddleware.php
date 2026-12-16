@@ -22,6 +22,13 @@ class CorsMiddleware extends Middleware
 {
     protected function run(): void
     {
+        if (isset(Application::$app) && !filter_var(
+            Application::$app->config['security']['cors']['enabled'] ?? true,
+            FILTER_VALIDATE_BOOLEAN
+        )) {
+            return;
+        }
+
         // Load CORS configuration
         $config = $this->getConfig();
 

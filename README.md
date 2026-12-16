@@ -20,6 +20,9 @@
 - 📦 **Background Job Queue**: File/Database-backed worker queues for asynchronous background task execution.
 - 💳 **Unified Payments Engine**: Driver-based payment gateway integration (Paystack, Stripe, Flutterwave).
 - 🔁 **API Idempotency Manager**: Mutation deduplication and duplicate-request protection for modern API backends.
+- 📊 **Reporting-Ready QueryBuilder**: `groupBy`, `having`, aggregates, `pluck`, atomic increments, and row-level locking.
+- 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, and production config caching.
+- ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, and increment support.
 
 ---
 

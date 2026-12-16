@@ -11,6 +11,13 @@ class SecurityHeadersMiddleware extends Middleware
      */
     protected function run(): void
     {
+        if (!filter_var(
+            \Ace\Application::$app->config['security']['security_headers']['enabled'] ?? true,
+            FILTER_VALIDATE_BOOLEAN
+        )) {
+            return;
+        }
+
         $path = \Ace\Application::$app->request->getPath();
         $isApi = str_starts_with($path, '/api/') || str_starts_with($path, 'api/');
         $isEmbed = str_starts_with($path, '/embed/') || str_starts_with($path, 'embed/');

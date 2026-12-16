@@ -23,6 +23,7 @@ class Application
     public ?Model $user = null;
     public array $config = [];
     public Container $container;
+    public string $requestId;
     private mixed $previousExceptionHandler = null;
     private mixed $previousErrorHandler = null;
     private bool $errorHandlersRegistered = false;
@@ -31,7 +32,34 @@ class Application
     {
         self::$ROOT_DIR = $rootDir;
         self::$app = $this;
-        $this->config = $config;
+
+        // Merge config/*.php defaults with explicitly passed config (passed values win).
+        $this->config = array_replace_recursive(Config::load($rootDir), $config);
+
+        Logger::configure((array) ($this->config['logging'] ?? []));
+        Cache::configure((array) ($this->config['cache'] ?? []));
+        $securityConfig = (array) ($this->config['security'] ?? []);
+        if (!empty($securityConfig['firewall']) && is_array($securityConfig['firewall'])) {
+            Firewall::configure($securityConfig['firewall']);
+        }
+
+        // Request correlation ID for logs and distributed tracing.
+        $requestIdEnabled = filter_var($this->config['request_id'] ?? true, FILTER_VALIDATE_BOOLEAN);
+        if ($requestIdEnabled) {
+            $incomingRequestId = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;
+            if (is_string($incomingRequestId) && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $incomingRequestId)) {
+                $this->requestId = $incomingRequestId;
+            } else {
+                $this->requestId = bin2hex(random_bytes(16));
+            }
+            Logger::setRequestId($this->requestId);
+            if (PHP_SAPI !== 'cli' && !headers_sent()) {
+                header('X-Request-Id: ' . $this->requestId);
+            }
+        } else {
+            $this->requestId = '';
+            Logger::setRequestId(null);
+        }
 
         // Set system default timezone (settings.json overrides config/app.php)
         $timezone = $this->config['timezone'] ?? 'UTC';
@@ -47,15 +75,8 @@ class Application
         // Initialize the Dependency Injection Container
         $this->container = new Container();
 
-        // Load env variables
-        $this->loadEnv($rootDir . '/.env');
-
         // Template configuration
         $templatesConfig = $this->config['templates'] ?? [];
-        $templatesConfigFile = $rootDir . '/config/templates.php';
-        if (empty($templatesConfig) && file_exists($templatesConfigFile)) {
-            $templatesConfig = require $templatesConfigFile;
-        }
         $this->templates = new TemplateManager($templatesConfig);
 
         // Core component instances
@@ -110,41 +131,6 @@ class Application
 
             if (!$this->user) {
                 $this->loginFromRememberMeCookie($userClass);
-            }
-        }
-    }
-
-    /**
-     * Parse and load .env file into $_ENV
-     */
-    private function loadEnv(string $envPath): void
-    {
-        if (!file_exists($envPath)) {
-            return;
-        }
-
-        $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        foreach ($lines as $line) {
-            $line = trim($line);
-            if (empty($line) || str_starts_with($line, '#')) {
-                continue;
-            }
-
-            // Split on the first '=' character
-            $parts = explode('=', $line, 2);
-            if (count($parts) === 2) {
-                $key = trim($parts[0]);
-                $val = trim($parts[1]);
-
-                // Strip surrounding quotes if any
-                if (str_starts_with($val, '"') && str_ends_with($val, '"')) {
-                    $val = substr($val, 1, -1);
-                } elseif (str_starts_with($val, "'") && str_ends_with($val, "'")) {
-                    $val = substr($val, 1, -1);
-                }
-
-                $_ENV[$key] = $val;
-                putenv("$key=$val");
             }
         }
     }
@@ -298,23 +284,40 @@ class Application
     {
         ob_start();
         try {
+            $security = (array) ($this->config['security'] ?? []);
+
             // Check for maintenance mode
-            $this->checkMaintenanceMode();
+            if (filter_var($security['maintenance']['check_enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
+                $this->checkMaintenanceMode();
+            }
 
             // Determine if this is an API request
             $path = $this->request->getPath();
             $this->isApiRequest = str_starts_with($path, '/api/') || $path === '/api';
 
-            // Run global middlewares
-            (new \Ace\Middlewares\FirewallMiddleware())->execute('');
-            (new \Ace\Middlewares\SecurityHeadersMiddleware())->execute('');
-            (new \Ace\Middlewares\RateLimitMiddleware())->execute('');
-            if ($this->isApiRequest) {
+            // Run global middlewares (each can be disabled via config/security.php or .env)
+            if (filter_var($security['firewall']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
+                (new \Ace\Middlewares\FirewallMiddleware())->execute('');
+            }
+            if (filter_var($security['security_headers']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
+                (new \Ace\Middlewares\SecurityHeadersMiddleware())->execute('');
+            }
+            $rateLimit = (array) ($security['rate_limit'] ?? []);
+            if (filter_var($rateLimit['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
+                (new \Ace\Middlewares\RateLimitMiddleware(
+                    (int) ($rateLimit['limit'] ?? 60),
+                    (int) ($rateLimit['window'] ?? 60)
+                ))->execute('');
+            }
+            if ($this->isApiRequest && filter_var($security['cors']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
                 (new \Ace\Middlewares\CorsMiddleware())->execute('');
             }
 
             // Skip CSRF verification for API routes (they use API key auth instead)
-            if (!$this->isApiRequest) {
+            if (
+                !$this->isApiRequest &&
+                filter_var($security['csrf']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)
+            ) {
                 (new \Ace\Middlewares\CsrfMiddleware())->execute('');
             }
 

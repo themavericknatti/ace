@@ -12,6 +12,19 @@ if (!function_exists('app')) {
     }
 }
 
+if (!function_exists('request_id')) {
+    /**
+     * Get the current request correlation ID.
+     */
+    function request_id(): ?string
+    {
+        if (isset(Application::$app)) {
+            return Application::$app->requestId;
+        }
+        return \Ace\Logger::getRequestId();
+    }
+}
+
 if (!function_exists('env')) {
     /**
      * Get environment variables with type casting and fallbacks.

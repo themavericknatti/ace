@@ -15,7 +15,10 @@ class QueryBuilder
     protected array $wheres = [];
     protected array $orWheres = [];
     protected array $params = [];
+    protected array $groupBys = [];
+    protected array $havings = [];
     protected ?string $orderBy = null;
+    protected ?string $lockMode = null;
     protected ?int $limit = null;
     protected ?int $offset = null;
     protected bool $withTrashed = false;
@@ -114,6 +117,90 @@ class QueryBuilder
 
         $cleaned = array_map([$this, 'wrapColumn'], $columns);
         $this->select = implode(', ', $cleaned);
+        return $this;
+    }
+
+    /**
+     * Set a raw SELECT expression (useful for aggregates, aliases, and SQL functions).
+     * Supports named bindings, e.g. selectRaw('COALESCE(SUM(amount), 0) AS total').
+     */
+    public function selectRaw(string $expression, array $bindings = []): self
+    {
+        $this->select = $expression;
+        foreach ($bindings as $key => $value) {
+            $paramName = is_string($key)
+                ? ltrim($key, ':')
+                : 'selraw_' . count($this->params) . '_' . $key;
+            $this->params[$paramName] = $value;
+        }
+        return $this;
+    }
+
+    /**
+     * Add GROUP BY columns.
+     */
+    public function groupBy(string ...$columns): self
+    {
+        foreach ($columns as $column) {
+            if ($column !== '') {
+                $this->groupBys[] = $this->wrapColumn($column);
+            }
+        }
+        return $this;
+    }
+
+    /**
+     * Add a raw GROUP BY expression.
+     */
+    public function groupByRaw(string $expression): self
+    {
+        $this->groupBys[] = $expression;
+        return $this;
+    }
+
+    /**
+     * Add a HAVING clause for grouped queries.
+     */
+    public function having(string $column, mixed $arg2, mixed $arg3 = null): self
+    {
+        [$operator, $value] = $this->resolveWhereArgs(func_num_args(), $arg2, $arg3);
+        $colRef = $this->wrapColumn($column);
+        $paramName = 'having_' . count($this->params);
+        $this->havings[] = "{$colRef} {$operator} :{$paramName}";
+        $this->params[$paramName] = $value;
+        return $this;
+    }
+
+    /**
+     * Add a raw HAVING clause with named bindings.
+     */
+    public function havingRaw(string $sql, array $bindings = []): self
+    {
+        $this->havings[] = $sql;
+        foreach ($bindings as $key => $value) {
+            $paramName = is_string($key)
+                ? ltrim($key, ':')
+                : 'havingraw_' . count($this->params) . '_' . $key;
+            $this->params[$paramName] = $value;
+        }
+        return $this;
+    }
+
+    /**
+     * Acquire exclusive row locks for matching rows (SELECT ... FOR UPDATE).
+     */
+    public function lockForUpdate(): self
+    {
+        $this->lockMode = 'update';
+        return $this;
+    }
+
+    /**
+     * Acquire shared row locks for matching rows.
+     */
+    public function lockShared(): self
+    {
+        $this->lockMode = 'shared';
         return $this;
     }
 
@@ -359,16 +446,7 @@ class QueryBuilder
      */
     public function toSql(): string
     {
-        $sql = "SELECT {$this->select} FROM `{$this->table}`";
-
-        if (!empty($this->joins)) {
-            $sql .= ' ' . implode(' ', $this->joins);
-        }
-
-        $whereClause = $this->compileWheres();
-        if ($whereClause !== '') {
-            $sql .= ' WHERE ' . $whereClause;
-        }
+        $sql = $this->buildSelectSql($this->select);
 
         if ($this->orderBy) {
             $sql .= " ORDER BY {$this->orderBy}";
@@ -382,7 +460,214 @@ class QueryBuilder
             $sql .= " OFFSET {$this->offset}";
         }
 
+        $lockClause = $this->compileLockClause();
+        if ($lockClause !== '') {
+            $sql .= ' ' . $lockClause;
+        }
+
         return $sql;
+    }
+
+    /**
+     * Build SELECT ... FROM ... JOIN ... WHERE ... GROUP BY ... HAVING.
+     */
+    protected function buildSelectSql(string $select): string
+    {
+        $sql = "SELECT {$select} FROM `{$this->table}`";
+
+        if (!empty($this->joins)) {
+            $sql .= ' ' . implode(' ', $this->joins);
+        }
+
+        $whereClause = $this->compileWheres();
+        if ($whereClause !== '') {
+            $sql .= ' WHERE ' . $whereClause;
+        }
+
+        if (!empty($this->groupBys)) {
+            $sql .= ' GROUP BY ' . implode(', ', $this->groupBys);
+        }
+
+        if (!empty($this->havings)) {
+            $sql .= ' HAVING (' . implode(' AND ', $this->havings) . ')';
+        }
+
+        return $sql;
+    }
+
+    protected function compileLockClause(): string
+    {
+        if ($this->lockMode === null) {
+            return '';
+        }
+
+        $driver = $this->getDatabase()?->getDriver() ?? '';
+
+        // SQLite does not support row-level locks; it uses database-level locking.
+        if ($driver === 'sqlite') {
+            return '';
+        }
+
+        if ($this->lockMode === 'shared') {
+            return $driver === 'pgsql' ? 'FOR SHARE' : 'LOCK IN SHARE MODE';
+        }
+
+        return 'FOR UPDATE';
+    }
+
+    protected function bindQueryParams(\PDOStatement $statement, array $params): void
+    {
+        foreach ($params as $key => $value) {
+            $name = ':' . $key;
+            if ($value === null) {
+                $statement->bindValue($name, null, PDO::PARAM_NULL);
+            } elseif (is_bool($value)) {
+                $statement->bindValue($name, $value, PDO::PARAM_BOOL);
+            } elseif (is_int($value)) {
+                $statement->bindValue($name, $value, PDO::PARAM_INT);
+            } else {
+                $statement->bindValue($name, $value);
+            }
+        }
+    }
+
+    protected function executeStatement(string $sql, ?bool $fetchColumn = false): mixed
+    {
+        $db = $this->getDatabase();
+        if (!$db) {
+            return $fetchColumn ? null : false;
+        }
+
+        $statement = $db->prepare($sql);
+        $this->bindQueryParams($statement, $this->params);
+        $statement->execute();
+
+        return $fetchColumn ? $statement->fetchColumn() : $statement;
+    }
+
+    /**
+     * Execute an aggregate function against the current query constraints.
+     */
+    public function aggregate(string $function, string $column): mixed
+    {
+        $fn = strtoupper(trim($function));
+        if (!in_array($fn, ['SUM', 'AVG', 'MIN', 'MAX', 'COUNT'], true)) {
+            throw new Exception("Unsupported aggregate function: {$function}");
+        }
+
+        $columnSql = trim($column) === '*' ? '*' : $this->wrapColumn($column);
+        $sql = $this->buildSelectSql("{$fn}({$columnSql})");
+        return $this->executeStatement($sql, true);
+    }
+
+    public function sum(string $column): mixed
+    {
+        return $this->aggregate('SUM', $column);
+    }
+
+    public function avg(string $column): mixed
+    {
+        return $this->aggregate('AVG', $column);
+    }
+
+    public function min(string $column): mixed
+    {
+        return $this->aggregate('MIN', $column);
+    }
+
+    public function max(string $column): mixed
+    {
+        return $this->aggregate('MAX', $column);
+    }
+
+    /**
+     * Return a flat key => value array for a single column.
+     */
+    public function pluck(string $column, ?string $key = null): array
+    {
+        $columns = $key !== null
+            ? $this->wrapColumn($key) . ', ' . $this->wrapColumn($column)
+            : $this->wrapColumn($column);
+
+        $sql = $this->buildSelectSql($columns);
+        if ($this->orderBy) {
+            $sql .= " ORDER BY {$this->orderBy}";
+        }
+        if ($this->limit !== null) {
+            $sql .= " LIMIT {$this->limit}";
+        }
+        if ($this->offset !== null) {
+            $sql .= " OFFSET {$this->offset}";
+        }
+
+        $statement = $this->executeStatement($sql);
+        if (!$statement) {
+            return [];
+        }
+
+        $columnKey = str_contains($column, '.') ? substr($column, strrpos($column, '.') + 1) : $column;
+        $keyColumn = $key !== null
+            ? (str_contains($key, '.') ? substr($key, strrpos($key, '.') + 1) : $key)
+            : null;
+
+        $results = [];
+        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if ($keyColumn !== null) {
+                $results[$row[$keyColumn]] = $row[$columnKey];
+            } else {
+                $results[] = $row[$columnKey];
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * Atomically increment a numeric column on matching rows.
+     */
+    public function increment(string $column, int|float $amount = 1, array $extra = []): int
+    {
+        return $this->adjustColumn($column, $amount, $extra);
+    }
+
+    /**
+     * Atomically decrement a numeric column on matching rows.
+     */
+    public function decrement(string $column, int|float $amount = 1, array $extra = []): int
+    {
+        return $this->adjustColumn($column, -$amount, $extra);
+    }
+
+    protected function adjustColumn(string $column, int|float $amount, array $extra = []): int
+    {
+        $db = $this->getDatabase();
+        if (!$db) {
+            return 0;
+        }
+
+        $wrapped = $this->wrapColumn($column);
+        $amountParam = 'inc_' . count($this->params) . '_amount';
+        $setParts = ["{$wrapped} = {$wrapped} + :{$amountParam}"];
+        $updateParams = $this->params;
+        $updateParams[$amountParam] = $amount;
+
+        foreach ($extra as $col => $val) {
+            $cleanCol = preg_replace('/[^a-zA-Z0-9_]/', '', $col);
+            $paramName = 'inc_' . count($updateParams) . '_' . $cleanCol;
+            $setParts[] = "`{$cleanCol}` = :{$paramName}";
+            $updateParams[$paramName] = $val;
+        }
+
+        $sql = "UPDATE `{$this->table}` SET " . implode(', ', $setParts);
+        $whereClause = $this->compileWheres();
+        if ($whereClause !== '') {
+            $sql .= ' WHERE ' . $whereClause;
+        }
+
+        $statement = $db->prepare($sql);
+        $this->bindQueryParams($statement, $updateParams);
+        $statement->execute();
+        return $statement->rowCount();
     }
 
     /**
@@ -405,9 +690,7 @@ class QueryBuilder
         }
 
         $statement = $db->prepare($this->toSql());
-        foreach ($this->params as $key => $value) {
-            $statement->bindValue(":$key", $value);
-        }
+        $this->bindQueryParams($statement, $this->params);
 
         $statement->execute();
         $records = $statement->fetchAll(PDO::FETCH_ASSOC);
@@ -533,21 +816,14 @@ class QueryBuilder
             return 0;
         }
 
-        $sql = "SELECT COUNT(*) FROM `{$this->table}`";
-
-        if (!empty($this->joins)) {
-            $sql .= ' ' . implode(' ', $this->joins);
-        }
-
-        $whereClause = $this->compileWheres();
-        if ($whereClause !== '') {
-            $sql .= ' WHERE ' . $whereClause;
+        if (!empty($this->groupBys) || !empty($this->havings)) {
+            $sql = 'SELECT COUNT(*) FROM (' . $this->buildSelectSql('1') . ') AS `_ace_count`';
+        } else {
+            $sql = $this->buildSelectSql('COUNT(*)');
         }
 
         $statement = $db->prepare($sql);
-        foreach ($this->params as $key => $value) {
-            $statement->bindValue(":$key", $value);
-        }
+        $this->bindQueryParams($statement, $this->params);
 
         $statement->execute();
         return (int)$statement->fetchColumn();
@@ -582,9 +858,7 @@ class QueryBuilder
         }
 
         $statement = $db->prepare($sql);
-        foreach ($this->params as $key => $value) {
-            $statement->bindValue(":$key", $value);
-        }
+        $this->bindQueryParams($statement, $this->params);
 
         $statement->execute();
         return $statement->rowCount();
@@ -617,9 +891,7 @@ class QueryBuilder
         }
 
         $statement = $db->prepare($sql);
-        foreach ($this->params as $key => $value) {
-            $statement->bindValue(":$key", $value);
-        }
+        $this->bindQueryParams($statement, $this->params);
 
         $statement->execute();
         return $statement->rowCount();

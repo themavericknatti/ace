@@ -18,6 +18,13 @@ class CsrfMiddleware extends Middleware
      */
     protected function run(): void
     {
+        if (!filter_var(
+            Application::$app->config['security']['csrf']['enabled'] ?? true,
+            FILTER_VALIDATE_BOOLEAN
+        )) {
+            return;
+        }
+
         $request = Application::$app->request;
         $method = strtoupper($request->method());
 

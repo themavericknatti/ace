@@ -197,7 +197,8 @@ class Database
     public static function connection(?string $name = null): ?Database
     {
         if ($name === null || $name === 'default') {
-            return Application::$app->db ?? (static::$connections['default'] ?? null);
+            $appDb = isset(Application::$app) ? Application::$app->db : null;
+            return $appDb ?? (static::$connections['default'] ?? null);
         }
 
         if (isset(static::$connections[$name])) {

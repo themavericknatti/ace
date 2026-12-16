@@ -35,6 +35,8 @@
 22. [Interactive Console (Tinker)](#22-interactive-console-tinker)
 23. [Multi-Template Presentation Layer](#23-multi-template-presentation-layer)
 24. [API Idempotency & Mutation Deduplication](#24-api-idempotency--mutation-deduplication)
+25. [Multi-Gateway Payments & Webhook Idempotency](#25-multi-gateway-payments--webhook-idempotency)
+26. [Enterprise Operations, Querying & Caching](#26-enterprise-operations-querying--caching)
 
 ---
 
@@ -964,6 +966,10 @@ php ace migrate:status       # Show migration status
 | `php ace migrate:status` | Show migration status |
 | `php ace db:seed` | Run database seeders |
 | `php ace view:clear` | Clear compiled view cache |
+| `php ace config:cache` | Cache resolved configuration for production |
+| `php ace config:clear` | Remove cached configuration |
+| `php ace cache:clear` | Flush application cache entries |
+| `php ace health` | Run environment, storage, and database health checks |
 | `php ace down` | Enable maintenance mode |
 | `php ace up` | Disable maintenance mode |
 
@@ -1891,4 +1897,122 @@ $result = payment('momo')->initialize('user@app.com', 500, url('/callback'));
 | Stripe       | `Stripe-Signature`           | HMAC-SHA256   |
 | NOWPayments  | `x-nowpayments-sig`          | HMAC-SHA512   |
 | Coinbase     | `X-CC-Webhook-Signature`     | HMAC-SHA256   |
+
+---
+
+## 26. Enterprise Operations, Querying & Caching
+
+### Advanced QueryBuilder
+
+```php
+// Reporting: grouping, aggregates, and HAVING
+$rows = Order::query()
+    ->selectRaw('customer_id, SUM(total) AS revenue')
+    ->where('status', 'paid')
+    ->groupBy('customer_id')
+    ->havingRaw('SUM(total) > :minimum', ['minimum' => 1000])
+    ->orderBy('revenue', 'DESC')
+    ->get();
+
+$total = Order::query()->where('status', 'paid')->sum('total');
+$avg = Order::query()->avg('total');
+$ids = Order::query()->orderBy('id')->pluck('id');
+$names = User::query()->pluck('name', 'id');
+
+// Atomic counter updates
+Order::query()->where('id', 42)->increment('retry_count');
+Account::query()->where('id', 7)->decrement('credits', 5, ['updated_at' => date('Y-m-d H:i:s')]);
+
+// Explicit row locking (ignored automatically on SQLite)
+$account = Account::query()->where('id', 7)->lockForUpdate()->first();
+```
+
+- `selectRaw()`, `groupByRaw()`, `havingRaw()` accept named bindings.
+- `lockForUpdate()` and `lockShared()` emit `FOR UPDATE` / `FOR SHARE` or
+  `LOCK IN SHARE MODE` based on the active driver (`pgsql` vs MySQL/MariaDB).
+- Parameter binding now preserves integer, boolean, and null types.
+
+### Application Cache
+
+```php
+use Ace\Cache;
+
+Cache::put('settings.currencies', $data, 3600);
+$value = Cache::get('settings.currencies', []);
+$value = Cache::remember('reports.monthly', 300, fn() => buildReport());
+Cache::increment('rate.hits', 1, 60);
+Cache::forget('settings.currencies');
+```
+
+Files are stored in `storage/cache` with atomic writes and TTL support.
+
+### Configuration Auto-Loading & Feature Toggles
+
+Every PHP file under `config/` is loaded automatically by `Ace\Config::load()`
+(`config/foo.php` becomes `config('foo.*')`; `config/database.php` maps to
+`config('db.*')`; `config/events.php` remains reserved for event listeners).
+Settings in `.env` override defaults, and feature toggles can be disabled from
+`config/security.php`, `config/logging.php`, `config/cache.php`, or `.env`:
+
+```env
+REQUEST_ID_ENABLED=true
+LOG_ENABLED=true
+LOG_FORMAT=text          # text | json
+LOG_LEVEL=debug          # debug|info|warning|error|critical
+LOG_FILE=storage/logs/app.log
+CACHE_PATH=storage/cache
+
+FIREWALL_ENABLED=true
+FIREWALL_MODE=block      # block | monitor
+SECURITY_HEADERS_ENABLED=true
+RATE_LIMIT_ENABLED=true
+RATE_LIMIT_LIMIT=60
+RATE_LIMIT_WINDOW=60
+CORS_ENABLED=true
+CSRF_ENABLED=true
+MAINTENANCE_CHECK_ENABLED=true
+```
+
+All features work by default; set any toggle to `false` to disable it. The
+`Application` boot process automatically configures `Logger`, `Cache`,
+`Firewall`, rate limiting, and request IDs from these config values.
+
+### Structured Logs & Request Correlation
+
+- Every `Application` instance generates/accepts `X-Request-Id` and echoes it
+  back on the response (unless `REQUEST_ID_ENABLED=false`). Use `request_id()`
+  in controllers/views.
+- `Logger` is wired to `config/logging.php` automatically: set `LOG_FORMAT=json`
+  for newline-delimited JSON logs, `LOG_LEVEL` for minimum severity, or
+  `LOG_ENABLED=false` to disable file logging.
+- `Logger::info($message, $context)`, `warning`, `error`, `debug`, and
+  `exception` include the request ID automatically.
+- 5xx exceptions handled by the framework are logged automatically through
+  `Logger::exception()`.
+
+### Health Checks and Config Cache
+
+```bash
+php ace health         # checks PHP/extensions, storage dirs, database connection
+php ace config:cache   # caches resolved config to storage/framework/config.php
+php ace config:clear   # removes cached config
+php ace cache:clear    # flushes application cache entries
+```
+
+`public/index.php` and the CLI use `Ace\Config::load()`, which automatically
+prefers the cached config when present. Clear and rebuild after deploying new
+environment values.
+
+### Production Checklist
+
+- Deploy behind nginx + PHP-FPM or FrankenPHP/RoadRunner; never use `php -S`.
+- Enable OPcache (and preload where supported); build with
+  `composer install --no-dev --optimize-autoloader --classmap-authoritative`.
+- Run `php ace config:cache` and `php ace view:clear` after deploy.
+- Run `php ace health` as a deploy smoke check and expose `/health` using
+  `Ace\HealthCheck::run()`.
+- Do not auto-run migrations in production; run `php ace migrate` in the deploy
+  pipeline. Set `APP_AUTO_MIGRATE=false` to force-disable web auto-migrations.
+- Ship logs to a central collector (JSON format is ready for this).
+- Keep backups and test restores; use HTTPS and secure cookies.
 

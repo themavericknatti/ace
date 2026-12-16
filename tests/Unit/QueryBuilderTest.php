@@ -78,4 +78,42 @@ class QueryBuilderTest extends TestCase
         $sql = $qb->toSql();
         $this->assertStringContainsString('WHERE (`status` = :p_0_status) OR `status` = :p_1_status', $sql);
     }
+
+    public function test_group_by_having_and_raw_select_generation(): void
+    {
+        $qb = ArticleModel::query()
+            ->selectRaw('category, SUM(views) AS total_views')
+            ->where('status', 'published')
+            ->groupBy('category')
+            ->havingRaw('SUM(views) > :min_views', ['min_views' => 100])
+            ->orderBy('category', 'ASC');
+
+        $sql = $qb->toSql();
+        $this->assertStringContainsString('SELECT category, SUM(views) AS total_views FROM `articles`', $sql);
+        $this->assertStringContainsString('GROUP BY `category`', $sql);
+        $this->assertStringContainsString('HAVING (SUM(views) > :min_views)', $sql);
+        $this->assertEquals(100, $qb->getBindings()['min_views']);
+    }
+
+    public function test_having_clause_supports_fluent_syntax(): void
+    {
+        $qb = ArticleModel::query()
+            ->groupBy('category')
+            ->having('total_views', '>', 50);
+
+        $sql = $qb->toSql();
+        $this->assertStringContainsString('HAVING (`total_views` > :having_0)', $sql);
+        $this->assertEquals(50, $qb->getBindings()['having_0']);
+    }
+
+    public function test_row_lock_clauses(): void
+    {
+        $forUpdate = ArticleModel::query()->where('id', 1)->lockForUpdate()->toSql();
+        $this->assertStringEndsWith('FOR UPDATE', $forUpdate);
+
+        $shared = ArticleModel::query()->where('id', 1)->lockShared()->toSql();
+        $this->assertTrue(
+            str_ends_with($shared, 'FOR SHARE') || str_ends_with($shared, 'LOCK IN SHARE MODE')
+        );
+    }
 }
