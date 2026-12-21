@@ -9,7 +9,9 @@ class Response
      */
     public function setStatusCode(int $code): void
     {
-        http_response_code($code);
+        if (!headers_sent()) {
+            http_response_code($code);
+        }
     }
 
     /**
@@ -56,6 +58,9 @@ class Response
             }
         }
 
+        // Strip CR/LF to prevent response header injection.
+        $url = str_replace(["\r", "\n"], '', $url);
+
         // If it's an absolute URL, redirect directly
         if (str_starts_with($url, 'http://') || str_starts_with($url, 'https://')) {
             if (!headers_sent()) {
@@ -92,13 +97,25 @@ class Response
     /**
      * Return JSON response
      */
-    public function json(array $data, int $statusCode = 200): void
+    public function json(mixed $data, int $statusCode = 200, int $options = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES): void
     {
         $this->setStatusCode($statusCode);
         if (!headers_sent()) {
-            header('Content-Type: application/json');
+            header('Content-Type: application/json; charset=utf-8');
         }
-        echo json_encode($data);
+
+        $encoded = json_encode($data, $options);
+        if ($encoded === false) {
+            $encoded = json_encode([
+                'success' => false,
+                'status' => 'error',
+                'message' => 'Unable to encode JSON response.',
+                'code' => 500,
+            ]);
+            $this->setStatusCode(500);
+        }
+
+        echo $encoded;
         if (php_sapi_name() !== 'cli') {
             exit;
         }
@@ -158,14 +175,14 @@ class Response
             throw new \Exception("File not found for download: {$filePath}", 404);
         }
 
-        $filename = $filename ?? basename($filePath);
+        $filename = $this->sanitizeDownloadFilename($filename ?? $filePath);
         $mime = mime_content_type($filePath) ?: 'application/octet-stream';
         $size = filesize($filePath);
 
         $defaultHeaders = [
             'Content-Description' => 'File Transfer',
             'Content-Type' => $mime,
-            'Content-Disposition' => 'attachment; filename="' . addslashes($filename) . '"',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
             'Content-Length' => (string)$size,
             'Expires' => '0',
             'Cache-Control' => 'must-revalidate',
@@ -202,7 +219,7 @@ class Response
         $defaultHeaders = [
             'Content-Type' => $mime,
             'Content-Length' => (string)$size,
-            'Content-Disposition' => 'inline; filename="' . addslashes(basename($filePath)) . '"',
+            'Content-Disposition' => 'inline; filename="' . $this->sanitizeDownloadFilename($filePath) . '"',
         ];
 
         foreach (array_merge($defaultHeaders, $headers) as $name => $value) {
@@ -217,6 +234,17 @@ class Response
         if (php_sapi_name() !== 'cli') {
             exit;
         }
+    }
+
+    /**
+     * Sanitize a filename for Content-Disposition to prevent header injection.
+     */
+    protected function sanitizeDownloadFilename(string $filename): string
+    {
+        $filename = str_replace('\\', '/', $filename);
+        $filename = basename($filename);
+        $filename = preg_replace('/[\x00-\x1F\x7F"\/\\\\]+/', '', $filename) ?? '';
+        return $filename !== '' ? $filename : 'download';
     }
 }
 

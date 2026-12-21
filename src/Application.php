@@ -82,7 +82,10 @@ class Application
         // Core component instances
         $this->request = new Request();
         $this->response = new Response();
-        $this->session = new Session();
+        $requestPath = $this->request->getPath();
+        $this->isApiRequest = $requestPath === '/api' || str_starts_with($requestPath, '/api/');
+        // API requests are stateless — avoid starting a PHP session/cookie.
+        $this->session = new Session(!$this->isApiRequest);
         $this->view = new View(self::$ROOT_DIR . '/views', self::$ROOT_DIR . '/storage/views', $this->templates);
         $this->router = new Router($this->request, $this->response);
         $this->controller = new Controller($this->request, $this->response);
@@ -211,18 +214,32 @@ class Application
             || ($_ENV['APP_ENV'] ?? 'development') === 'development'
         ));
 
-        $isJson = str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
+        $isJson = $this->isApiRequest
+            || $this->request->isApi()
+            || str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
             || str_contains($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '', 'XMLHttpRequest')
             || str_contains($_SERVER['CONTENT_TYPE'] ?? '', 'application/json');
 
         if ($isJson) {
-            header('Content-Type: application/json');
-            echo json_encode([
+            $this->response->setStatusCode($code);
+            if (!headers_sent()) {
+                header('Content-Type: application/json; charset=utf-8');
+            }
+
+            $message = $this->jsonErrorMessage($exception, $code, $isDebug);
+            $payload = [
                 'success' => false,
-                'message' => $isDebug ? $exception->getMessage() : 'An internal server error occurred.',
+                'status' => 'error',
+                'message' => $message,
                 'code' => $code,
-                'errorId' => $errorId
-            ]);
+                'errorId' => $errorId,
+            ];
+
+            if ($exception instanceof \Ace\Exceptions\ValidationException && method_exists($exception, 'errors')) {
+                $payload['errors'] = $exception->errors();
+            }
+
+            echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             exit;
         }
 
@@ -276,6 +293,44 @@ class Application
     }
 
     /**
+     * Produce a safe, status-appropriate message for JSON error responses.
+     */
+    protected function jsonErrorMessage(\Throwable $exception, int $code, bool $isDebug): string
+    {
+        if ($isDebug) {
+            return $exception->getMessage();
+        }
+
+        $defaults = [
+            400 => 'Bad request.',
+            401 => 'Unauthenticated.',
+            403 => 'Forbidden.',
+            404 => 'Resource not found.',
+            405 => 'Method not allowed.',
+            409 => 'Conflict.',
+            422 => 'The given data was invalid.',
+            429 => 'Too many requests. Please try again later.',
+            503 => 'Service unavailable.',
+        ];
+
+        if ($code >= 500) {
+            return 'An internal server error occurred.';
+        }
+
+        $message = trim($exception->getMessage());
+        if (isset($defaults[$code])) {
+            // Keep meaningful application messages for client errors, but avoid
+            // leaking internal exception details for generic framework messages.
+            if ($message !== '' && $message !== 'Page not found' && $message !== 'Method not allowed' && strlen($message) <= 200) {
+                return $message;
+            }
+            return $defaults[$code];
+        }
+
+        return $message !== '' && strlen($message) <= 200 ? $message : 'Request failed.';
+    }
+
+    /**
      * Whether the current request is an API request (/api/* path)
      */
     public bool $isApiRequest = false;
@@ -293,7 +348,7 @@ class Application
 
             // Determine if this is an API request
             $path = $this->request->getPath();
-            $this->isApiRequest = str_starts_with($path, '/api/') || $path === '/api';
+            $this->isApiRequest = $path === '/api' || str_starts_with($path, '/api/');
 
             // Run global middlewares (each can be disabled via config/security.php or .env)
             if (filter_var($security['firewall']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
@@ -323,7 +378,14 @@ class Application
 
             $result = $this->router->resolve();
             if ($this->request->method() !== 'head') {
-                echo $result;
+                if ($result instanceof \JsonSerializable || is_array($result)) {
+                    if (!headers_sent()) {
+                        header('Content-Type: application/json; charset=utf-8');
+                    }
+                    echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                } elseif ($result !== null) {
+                    echo $result;
+                }
             }
             ob_end_flush();
         } catch (\Throwable $e) {
@@ -359,16 +421,19 @@ class Application
             http_response_code(503);
             header('Retry-After: ' . ($data['retry'] ?? 60));
 
-            $isJson = str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
+            $isJson = $this->isApiRequest
+                || str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
                 || str_contains($_SERVER['CONTENT_TYPE'] ?? '', 'application/json');
 
             if ($isJson) {
-                header('Content-Type: application/json');
+                header('Content-Type: application/json; charset=utf-8');
                 echo json_encode([
+                    'success' => false,
+                    'status' => 'error',
                     'message' => $data['message'] ?? 'Service Unavailable for maintenance.',
                     'code' => 503,
                     'retry_after' => (int)($data['retry'] ?? 60)
-                ]);
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 exit;
             }
 
@@ -387,6 +452,9 @@ class Application
         $this->user = $user;
         $primaryKey = $user->primaryKey();
         $value = $user->{$primaryKey};
+
+        // Regenerate the session ID on login to prevent session fixation.
+        $this->session->regenerateId();
         $this->session->set('user', $value);
 
         // Regenerate CSRF token after login to prevent pre-login CSRF fixation

@@ -35,6 +35,11 @@ class Validator
     protected array $validatedData = [];
 
     /**
+     * Whether the attribute currently being validated uses a numeric rule.
+     */
+    protected bool $numericRuleContext = false;
+
+    /**
      * Create a new Validator instance.
      *
      * @param array $data Input data
@@ -81,27 +86,47 @@ class Validator
             $parsedRules = $this->parseRuleSet($ruleSet);
 
             $isRequired = false;
+            $isNullable = false;
+            $isSometimes = false;
+            $isNumericContext = false;
             foreach ($parsedRules as $r) {
                 if ($r['name'] === 'required') {
                     $isRequired = true;
-                    break;
+                } elseif ($r['name'] === 'nullable') {
+                    $isNullable = true;
+                } elseif ($r['name'] === 'sometimes') {
+                    $isSometimes = true;
+                } elseif (in_array($r['name'], ['numeric', 'integer', 'int', 'decimal', 'float', 'double'], true)) {
+                    $isNumericContext = true;
                 }
+            }
+
+            if ($isSometimes && !$this->hasValue($attribute)) {
+                continue;
             }
 
             // If value is empty and not required, skip further checks
             $isEmpty = $value === null || $value === '' || (is_array($value) && empty($value));
             if ($isEmpty && !$isRequired) {
+                if ($isNullable && $this->hasValue($attribute)) {
+                    $this->validatedData[$attribute] = null;
+                }
                 continue;
             }
 
-            foreach ($parsedRules as $ruleItem) {
-                $ruleName = $ruleItem['name'];
-                $params = $ruleItem['params'];
+            $this->numericRuleContext = $isNumericContext;
+            try {
+                foreach ($parsedRules as $ruleItem) {
+                    $ruleName = $ruleItem['name'];
+                    $params = $ruleItem['params'];
 
-                $valid = $this->checkRule($attribute, $value, $ruleName, $params);
-                if (!$valid) {
-                    $this->addError($attribute, $ruleName, $params);
+                    $valid = $this->checkRule($attribute, $value, $ruleName, $params);
+                    if (!$valid) {
+                        $this->addError($attribute, $ruleName, $params);
+                    }
                 }
+            } finally {
+                $this->numericRuleContext = false;
             }
 
             if (!isset($this->errors[$attribute])) {
@@ -335,9 +360,10 @@ class Validator
     {
         return match ($rule) {
             'required' => $value !== null && $value !== '' && (!is_array($value) || !empty($value)),
+            'nullable', 'sometimes' => true,
             'email'    => filter_var($value, FILTER_VALIDATE_EMAIL) !== false,
-            'min'      => $this->validateMin($value, $params[0] ?? '0'),
-            'max'      => $this->validateMax($value, $params[0] ?? null),
+            'min'      => $this->validateMin($value, $params[0] ?? '0', $this->numericRuleContext),
+            'max'      => $this->validateMax($value, $params[0] ?? null, $this->numericRuleContext),
             'numeric'  => self::isNumericValue($value),
             'integer', 'int' => self::isIntegerValue($value),
             'decimal'  => self::isDecimalValue(
@@ -345,7 +371,16 @@ class Validator
                 isset($params[0]) ? (int) $params[0] : null,
                 isset($params[1]) ? (int) $params[1] : (isset($params[0]) ? (int) $params[0] : null)
             ),
+            'float', 'double' => self::isNumericValue($value),
             'boolean', 'bool' => in_array($value, [true, false, 0, 1, '0', '1', 'true', 'false'], true),
+            'string'   => is_string($value) || is_numeric($value),
+            'array'    => is_array($value),
+            'file'     => is_array($value) && isset($value['tmp_name']) && is_string($value['tmp_name']) && $value['tmp_name'] !== '',
+            'image'    => $this->isImageFile($value),
+            'ip'       => filter_var($value, FILTER_VALIDATE_IP) !== false,
+            'ipv4'     => filter_var($value, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false,
+            'ipv6'     => filter_var($value, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false,
+            'uuid'     => (bool) preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', (string) $value),
             'url'      => filter_var($value, FILTER_VALIDATE_URL) !== false,
             'date'     => strtotime((string)$value) !== false,
             'in'       => in_array((string)$value, $params, true),
@@ -354,6 +389,7 @@ class Validator
             'same'     => $value === $this->getValue($params[0] ?? ''),
             'different' => $value !== $this->getValue($params[0] ?? ''),
             'regex'    => (bool)preg_match($params[0] ?? '//', (string)$value),
+            'not_regex' => !(bool)preg_match($params[0] ?? '//', (string)$value),
             'alpha'    => ctype_alpha(str_replace(' ', '', (string)$value)),
             'alphanumeric', 'alpha_num' => ctype_alnum((string)$value),
             'unique'   => $this->validateUnique($attribute, $value, $params),
@@ -362,9 +398,18 @@ class Validator
         };
     }
 
-    protected function validateMin(mixed $value, mixed $min): bool
+    protected function isImageFile(mixed $value): bool
     {
-        if (self::isNumericValue($value)) {
+        if (!is_array($value) || empty($value['tmp_name']) || !is_file((string) $value['tmp_name'])) {
+            return false;
+        }
+        $info = @getimagesize((string) $value['tmp_name']);
+        return $info !== false && in_array($info[2] ?? 0, [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_GIF, IMAGETYPE_WEBP], true);
+    }
+
+    protected function validateMin(mixed $value, mixed $min, bool $numericContext = false): bool
+    {
+        if ($numericContext && self::isNumericValue($value)) {
             $cmp = self::compareNumeric($value, $min);
             return $cmp !== null && $cmp >= 0;
         }
@@ -376,12 +421,12 @@ class Validator
         return $cmp !== null && $cmp >= 0;
     }
 
-    protected function validateMax(mixed $value, mixed $max): bool
+    protected function validateMax(mixed $value, mixed $max, bool $numericContext = false): bool
     {
         if ($max === null || $max === '') {
             return true;
         }
-        if (self::isNumericValue($value)) {
+        if ($numericContext && self::isNumericValue($value)) {
             $cmp = self::compareNumeric($value, $max);
             return $cmp !== null && $cmp <= 0;
         }
@@ -395,16 +440,17 @@ class Validator
 
     protected function validateUnique(string $attribute, mixed $value, array $params): bool
     {
-        $table = $params[0] ?? null;
-        $column = $params[1] ?? $attribute;
+        $table = $this->sanitizeIdentifier($params[0] ?? '');
+        $column = $this->sanitizeIdentifier($params[1] ?? $attribute);
         $exceptId = $params[2] ?? null;
-        $idColumn = $params[3] ?? 'id';
+        $idColumn = $this->sanitizeIdentifier($params[3] ?? 'id');
 
-        if (!$table) {
+        if ($table === '' || $column === '') {
             return true;
         }
 
-        $db = Application::$app->db ?? null;
+        $app = Application::$app ?? null;
+        $db = $app?->db;
         if (!$db) {
             return true;
         }
@@ -424,14 +470,15 @@ class Validator
 
     protected function validateExists(string $attribute, mixed $value, array $params): bool
     {
-        $table = $params[0] ?? null;
-        $column = $params[1] ?? 'id';
+        $table = $this->sanitizeIdentifier($params[0] ?? '');
+        $column = $this->sanitizeIdentifier($params[1] ?? 'id');
 
-        if (!$table) {
+        if ($table === '' || $column === '') {
             return true;
         }
 
-        $db = Application::$app->db ?? null;
+        $app = Application::$app ?? null;
+        $db = $app?->db;
         if (!$db) {
             return true;
         }
@@ -439,6 +486,12 @@ class Validator
         $stmt = $db->prepare("SELECT 1 FROM `{$table}` WHERE `{$column}` = :val LIMIT 1");
         $stmt->execute([':val' => $value]);
         return $stmt->fetch() !== false;
+    }
+
+    protected function sanitizeIdentifier(string $identifier): string
+    {
+        $identifier = trim($identifier);
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $identifier) ? $identifier : '';
     }
 
     /**
@@ -489,7 +542,7 @@ class Validator
      */
     protected function parseRuleSet(string|array $ruleSet): array
     {
-        $rules = is_array($ruleSet) ? $ruleSet : explode('|', (string)$ruleSet);
+        $rules = is_array($ruleSet) ? $ruleSet : $this->splitRuleString((string) $ruleSet);
         $parsed = [];
 
         foreach ($rules as $rule) {
@@ -511,6 +564,107 @@ class Validator
         }
 
         return $parsed;
+    }
+
+    /**
+     * Split a pipe-delimited rule string while preserving pipes inside regex rules.
+     */
+    protected function splitRuleString(string $ruleString): array
+    {
+        $rules = [];
+        $len = strlen($ruleString);
+        $current = '';
+        $inRegex = false;
+        $regexDelimiter = '';
+        $regexClosed = false;
+
+        for ($i = 0; $i < $len; $i++) {
+            $char = $ruleString[$i];
+
+            if ($inRegex) {
+                if ($regexClosed) {
+                    // Consume regex flags (i, m, s, u, x, A, D)
+                    if (ctype_alpha($char)) {
+                        $current .= $char;
+                        continue;
+                    }
+                    if ($char === '|') {
+                        $rules[] = $current;
+                        $current = '';
+                        $inRegex = false;
+                        $regexClosed = false;
+                        continue;
+                    }
+                    // Unexpected character after the regex: finish the regex rule
+                    // and reprocess this character outside regex mode.
+                    $rules[] = $current;
+                    $current = '';
+                    $inRegex = false;
+                    $regexClosed = false;
+                    $i--;
+                    continue;
+                }
+
+                $current .= $char;
+                if ($char === '\\') {
+                    if ($i + 1 < $len) {
+                        $current .= $ruleString[++$i];
+                    }
+                    continue;
+                }
+                if ($char === $regexDelimiter) {
+                    $regexClosed = true;
+                }
+                continue;
+            }
+
+            if ($char === '|') {
+                $rules[] = $current;
+                $current = '';
+                continue;
+            }
+
+            $current .= $char;
+
+            // Detect start of a regex rule like regex:/pattern/flags
+            if (str_starts_with(trim($current), 'regex:')) {
+                $trimmedPrefix = 'regex:';
+                $afterPrefix = substr(trim($current), strlen($trimmedPrefix));
+                if ($afterPrefix !== '') {
+                    $delim = $afterPrefix[0];
+                    if (!ctype_alnum($delim) && $delim !== '\\' && !ctype_space($delim)) {
+                        $inRegex = true;
+                        $regexDelimiter = $delim;
+                    }
+                }
+            }
+        }
+
+        if (trim($current) !== '') {
+            $rules[] = $current;
+        }
+
+        return $rules;
+    }
+
+    /**
+     * Determine whether the data contains the given attribute (dot notation supported).
+     */
+    protected function hasValue(string $attribute): bool
+    {
+        if (array_key_exists($attribute, $this->data)) {
+            return true;
+        }
+        $parts = explode('.', $attribute);
+        $current = $this->data;
+        foreach ($parts as $part) {
+            if (is_array($current) && array_key_exists($part, $current)) {
+                $current = $current[$part];
+            } else {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

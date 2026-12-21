@@ -79,10 +79,17 @@ class Guard
         // If fillable is defined, only allow those keys
         if (!empty($fillable)) {
             $data = array_intersect_key($data, array_flip($fillable));
+        } elseif (empty($guarded) || in_array('*', $guarded, true)) {
+            // Secure default: require an explicit $fillable list (or $guarded
+            // entries other than '*') before allowing mass assignment.
+            return [];
         }
 
         // Always remove guarded keys
         foreach ($guarded as $key) {
+            if ($key === '*') {
+                continue;
+            }
             unset($data[$key]);
         }
 

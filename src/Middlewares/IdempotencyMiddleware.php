@@ -63,6 +63,7 @@ class IdempotencyMiddleware extends Middleware
         if ($key === null) {
             if ($this->required) {
                 $response->json([
+                        'success' => false,
                     'status'  => 'error',
                     'message' => 'Idempotency-Key header is required for this request.',
                     'code'    => 400,
@@ -92,19 +93,23 @@ class IdempotencyMiddleware extends Middleware
 
         if ($check['status'] === 'mismatch') {
             $response->json([
+                'success' => false,
                 'status'  => 'error',
                 'message' => 'Idempotency key was previously used with a different request payload or endpoint.',
                 'code'    => 422,
             ], 422);
+            return;
         }
 
         if ($check['status'] === 'in_flight') {
             $response->setHeader('Retry-After', '2');
             $response->json([
+                'success' => false,
                 'status'  => 'error',
                 'message' => 'A request with this Idempotency-Key is currently in progress. Please retry in a few seconds.',
                 'code'    => 409,
             ], 409);
+            return;
         }
 
         if ($check['status'] === 'completed') {
@@ -114,7 +119,7 @@ class IdempotencyMiddleware extends Middleware
 
             // Mark response as replayed from idempotency cache
             $response->setHeader('Idempotent-Replayed', 'true');
-            $response->setHeader('Content-Type', 'application/json');
+            $response->setHeader('Content-Type', 'application/json; charset=utf-8');
 
             // Send stored response
             $response->setStatusCode($code);

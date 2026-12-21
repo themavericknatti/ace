@@ -96,7 +96,7 @@ project-root/
 │   └── index.php               # Single entry point (front controller)
 ├── routes/
 │   ├── web.php                 # Web routes (HTML views)
-│   └── api.php                 # API routes (/api prefix, CORS, API key auth)
+│  └── api.php                 # API routes (/api prefix, CORS, API key auth by default)
 ├── src/                        # Core Ace Framework source (DO NOT MODIFY)
 ├── storage/                    # Logs, compiled views cache
 ├── tests/                      # PHPUnit test suites
@@ -832,19 +832,50 @@ $this->back(302, ['error' => 'Something went wrong.']);
 
 ### API/JSON Response
 ```php
-// Generic JSON
+// Generic JSON (accepts arrays, models, paginators, JsonSerializable)
 $this->json(['users' => $data], 200);
 
-// Standardized success
+// Standardized success: { success, status, message, data }
 $this->success('User created', ['id' => $user->id], 201);
 
-// Standardized error
+// Standardized error: { success, status, message, code, errors }
 $this->error('Validation failed', 422, $errors);
 
-// Using JsonResource for API transformation
+// Validation failures on AJAX / API requests return 422 JSON automatically
+$validated = $this->validate([
+    'email' => 'required|email',
+    'name'  => 'required|max:255',
+]);
+
+// Using JsonResource for API transformation (models, collections, paginators)
 return (new UserResource($user))->toResponse($request);
 return UserResource::collectionResponse($users);
+
+// Paginator responses include data + meta + links
+$users = User::query()->paginate(15);
+return JsonResource::collectionResponse($users);
 ```
+
+Every API/JSON error (including 404/405/429/validation errors) uses the same JSON envelope:
+`{ success: false, status: "error", message, code, errors?, errorId?, request_id? }`.
+
+### Search, Filter, Sort & Pagination (`QueryFilter`)
+```php
+use Ace\QueryFilter;
+
+// GET /api/users?search=jane&filter[status]=active&filter[created_at][gte]=2026-01-01&sort=-created_at,name&per_page=25&page=2
+$filter = QueryFilter::for($request)
+    ->filters(['status', 'created_at'])        // whitelist (required for safety)
+    ->searchable(['name', 'email'])            // ?search= or ?q=
+    ->sortable(['name', 'created_at'])         // ?sort=name,-created_at
+    ->defaultSort('-created_at')
+    ->perPage(15, 100);                        // default, max
+
+$users = $filter->apply(User::query())->paginate();
+```
+
+Supported filter operators: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`, `in`, `not_in`, `null`, `not_null`.
+Unknown/disallowed filter or sort keys return `422` validation errors.
 
 ---
 
@@ -879,7 +910,8 @@ class AdminMiddleware extends Middleware
 - `GuestMiddleware` — Redirects authenticated users away
 - `CsrfMiddleware` — Validates CSRF tokens (automatically bypassed for `/api/*` routes)
 - `CorsMiddleware` — Handles CORS headers and OPTIONS preflights for frontend clients
-- `ApiKeyMiddleware` — Validates API keys from `Authorization: Bearer` or `X-Api-Key` headers
+- `ApiKeyMiddleware` — Validates API keys from `Authorization: Bearer` or `X-Api-Key` headers (applied to all `/api` routes by default)
+- `ApiPermissionMiddleware` — Enforces a permission on an API route: `->middleware(new \Ace\Middlewares\ApiPermissionMiddleware('users:read'))`
 - `RateLimitMiddleware` — Throttles requests
 - `SecurityHeadersMiddleware` — Sets security HTTP headers
 
@@ -1085,7 +1117,7 @@ routes/api.php  (auto-prefixed with /api)
   │
   ├── CorsMiddleware          (Handles Access-Control headers & OPTIONS preflight)
   ├── ApiKeyMiddleware        (Authenticates API key from database, checks expiry/status)
-  │                           (Bypasses CSRF verification automatically for /api/*)
+  │                           (Applied by default to /api/*; opt out with ->public())
   ▼
 Controller (orchestrates request)
   │
@@ -1123,8 +1155,9 @@ php ace apikey:revoke a1b2c3d4
 All routes in `routes/api.php` are automatically:
 - Prefixed with `/api`
 - Protected with CORS headers
+- Protected with API key authentication (`ApiKeyMiddleware`) — opt out per route with `->public()`
 - CSRF-exempt
-- Stateless (no sessions)
+- Stateless (no session is started)
 
 ```php
 <?php
@@ -1134,26 +1167,27 @@ All routes in `routes/api.php` are automatically:
 use App\Controllers\Api\EventController;
 use App\Controllers\Api\TicketController;
 
-// Public health check (unauthenticated)
-$router->get('/health', fn() => json_encode(['status' => 'ok', 'time' => date('Y-m-d H:i:s')]));
+// Public health check (explicit opt-out from API key auth)
+$router->get('/health', fn() => ['success' => true, 'status' => 'ok'])->public();
 
-// Authenticated API group (protected by ApiKeyMiddleware)
-$router->group('', function($router) {
-    // Events endpoints: /api/events
-    $router->get('/events', [EventController::class, 'index']);
-    $router->get('/events/{id}', [EventController::class, 'show']);
-    $router->post('/events', [EventController::class, 'store']);
-    $router->put('/events/{id}', [EventController::class, 'update']);
-    $router->delete('/events/{id}', [EventController::class, 'destroy']);
+// Authenticated API routes (already protected by ApiKeyMiddleware globally)
+$router->get('/events', [EventController::class, 'index']);
+$router->get('/events/{id}', [EventController::class, 'show']);
+$router->post('/events', [EventController::class, 'store']);
+$router->put('/events/{id}', [EventController::class, 'update']);
+$router->delete('/events/{id}', [EventController::class, 'destroy']);
 
-    // Tickets endpoints: /api/tickets
-    $router->post('/tickets/book', [TicketController::class, 'book']);
-}, [\Ace\Middlewares\ApiKeyMiddleware::class]);
+// Require an API key permission on specific routes
+$router->post('/tickets/book', [TicketController::class, 'book'])
+    ->middleware(new \Ace\Middlewares\ApiPermissionMiddleware('tickets:create'));
+
+// Conventional resource routes (index/store/show/update/destroy)
+$router->apiResource('/events', EventController::class);
 
 // Versioned API group: /api/v1/*
 $router->group('/v1', function($router) {
     $router->get('/events', [EventController::class, 'index']);
-}, [\Ace\Middlewares\ApiKeyMiddleware::class]);
+});
 ```
 
 ### 3. Connecting Frontend Frameworks

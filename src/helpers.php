@@ -298,8 +298,18 @@ if (!function_exists('url')) {
             return $path;
         }
         $path = ltrim($path, '/');
+
+        $configured = $_ENV['APP_URL'] ?? (Application::$app->config['url'] ?? null);
+        if (is_string($configured) && preg_match('#^https?://#i', $configured)) {
+            return rtrim($configured, '/') . '/' . $path;
+        }
+
         $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https://' : 'http://';
-        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+        $host = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+        // Reject malformed/host-header-injection values.
+        if (!preg_match('/^[A-Za-z0-9.\-:\[\]]+$/', $host)) {
+            $host = 'localhost';
+        }
         return $protocol . $host . '/' . $path;
     }
 }
@@ -340,7 +350,7 @@ if (!function_exists('route')) {
             $count = 0;
             $replaced = preg_replace_callback(
                 $placeholderPattern,
-                static fn(array $m): string => (string) $val,
+                static fn(array $m): string => rawurlencode((string) $val),
                 $path,
                 1,
                 $count

@@ -139,6 +139,7 @@ class MigrationManager
             }
         }
         
+        Database::clearSchemaCache();
         $this->log("\n🎉 All migrations completed successfully.\n");
     }
 
@@ -193,6 +194,7 @@ class MigrationManager
             }
         }
         
+        Database::clearSchemaCache();
         $this->log("\n🎉 Rollback completed successfully.\n");
     }
 

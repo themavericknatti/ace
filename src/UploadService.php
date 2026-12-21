@@ -119,8 +119,8 @@ class UploadService
         $forbiddenExtensions = [
             'php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'phps', 'phar',
             'exe', 'bat', 'cmd', 'sh', 'bash', 'bin', 'pl', 'py', 'cgi',
-            'js', 'vbs', 'html', 'htm', 'shtml', 'htaccess', 'htpasswd',
-            'ini', 'env', 'config', 'asp', 'aspx', 'jsp', 'dll', 'so'
+            'js', 'vbs', 'html', 'htm', 'shtml', 'xhtml', 'svg', 'svgz', 'xml',
+            'htaccess', 'htpasswd', 'ini', 'env', 'config', 'asp', 'aspx', 'jsp', 'dll', 'so'
         ];
 
         // Check primary extension
@@ -154,7 +154,9 @@ class UploadService
         if (function_exists('finfo_open') && file_exists($file['tmp_name'])) {
             $finfo = finfo_open(FILEINFO_MIME_TYPE);
             $detectedMime = finfo_file($finfo, $file['tmp_name']);
-            finfo_close($finfo);
+            if (PHP_VERSION_ID < 80500) {
+                finfo_close($finfo);
+            }
 
             $imageMimes = [
                 'jpg'  => ['image/jpeg', 'image/pjpeg'],
@@ -182,15 +184,12 @@ class UploadService
             }
         }
 
-        // 5. Scan upload for embedded PHP tags / webshell signatures
-        if (file_exists($file['tmp_name'])) {
-            $sampleHeader = file_get_contents($file['tmp_name'], false, null, 0, 4096);
-            if ($sampleHeader !== false && preg_match('/<\?(php|=)/i', $sampleHeader)) {
-                return [
-                    'success' => false,
-                    'error' => 'Security violation: Embedded executable code detected in upload.'
-                ];
-            }
+        // 5. Scan the full upload for embedded PHP tags / webshell signatures
+        if (file_exists($file['tmp_name']) && $this->containsPhpTag($file['tmp_name'])) {
+            return [
+                'success' => false,
+                'error' => 'Security violation: Embedded executable code detected in upload.'
+            ];
         }
 
         // Generate unique cryptographically secure name (user filename is never kept on disk)
@@ -233,6 +232,37 @@ class UploadService
             'success' => false,
             'error' => 'Failed to save uploaded file to disk. Please check server write permissions.'
         ];
+    }
+
+    /**
+     * Stream-scan a file for PHP open tags across its full contents.
+     */
+    protected function containsPhpTag(string $path): bool
+    {
+        $handle = @fopen($path, 'rb');
+        if ($handle === false) {
+            return true;
+        }
+
+        $tail = '';
+        try {
+            while (!feof($handle)) {
+                $chunk = fread($handle, 8192);
+                if ($chunk === false) {
+                    return true;
+                }
+                $window = $tail . $chunk;
+                if (preg_match('/<\?(?:php|=)/i', $window)) {
+                    return true;
+                }
+                // Keep a small overlap so tags split across chunks are detected.
+                $tail = substr($window, -8);
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        return false;
     }
 
     /**

@@ -57,4 +57,13 @@ class Route
         $this->router->addRouteConstraint($this->method, $this->path, $param, $constraint);
         return $this;
     }
+
+    /**
+     * Mark this route as public (skips ApiKeyMiddleware when applied to an API group).
+     */
+    public function public(): self
+    {
+        $this->router->markRoutePublic($this->method, $this->path);
+        return $this;
+    }
 }

@@ -37,6 +37,11 @@ class CorsMiddleware extends Middleware
         // Determine allowed origin
         $allowedOrigin = $this->resolveAllowedOrigin($origin, $config['allowed_origins']);
 
+        // Browsers reject wildcard origins with credentials; reflect the request origin instead.
+        if ($allowedOrigin === '*' && !empty($config['allow_credentials']) && $origin !== '') {
+            $allowedOrigin = $origin;
+        }
+
         if ($allowedOrigin && !headers_sent()) {
             header("Access-Control-Allow-Origin: {$allowedOrigin}");
 
@@ -110,10 +115,20 @@ class CorsMiddleware extends Middleware
         }
 
         // Check for wildcard subdomain patterns (e.g. *.example.com)
+        if ($origin === '') {
+            return '';
+        }
+
+        $originHost = parse_url($origin, PHP_URL_HOST);
+        if (!is_string($originHost) || $originHost === '') {
+            return '';
+        }
+        $originHost = strtolower($originHost);
+
         foreach ($allowedOrigins as $allowed) {
             if (str_starts_with($allowed, '*.')) {
-                $domain = substr($allowed, 2);
-                if (str_ends_with($origin, $domain)) {
+                $domain = strtolower(substr($allowed, 2));
+                if (str_ends_with($originHost, '.' . $domain)) {
                     return $origin;
                 }
             }

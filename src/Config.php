@@ -40,6 +40,13 @@ class Config
                 }
             }
 
+            // Real environment variables take precedence over .env values.
+            $existing = $_ENV[$key] ?? getenv($key);
+            if ($existing !== false && $existing !== null && $existing !== '') {
+                $_ENV[$key] = (string) $existing;
+                continue;
+            }
+
             $_ENV[$key] = $value;
             putenv($key . '=' . $value);
         }

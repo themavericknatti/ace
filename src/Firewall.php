@@ -29,6 +29,7 @@ class Firewall
     public const THREAT_BAD_USER_AGENT   = 'exploit_scanner_bot';
     public const THREAT_HEADER_INJECTION = 'http_header_injection';
     public const THREAT_IP_BANNED        = 'ip_banned';
+    public const THREAT_PAYLOAD_TOO_LARGE = 'payload_too_large';
 
     protected static array $config = [];
     protected static ?string $storagePath = null;
@@ -80,6 +81,27 @@ class Firewall
         $config = static::getConfig();
         if (!$config['enabled']) {
             return true;
+        }
+
+        $requestPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+        foreach ((array) ($config['ignored_paths'] ?? []) as $ignored) {
+            if (!is_string($ignored) || $ignored === '') {
+                continue;
+            }
+            if (str_contains($ignored, '*')) {
+                if (fnmatch($ignored, $requestPath)) {
+                    return true;
+                }
+            } elseif (str_starts_with($requestPath, $ignored)) {
+                return true;
+            }
+        }
+
+        $maxRequestSize = (int) ($config['max_request_size'] ?? 0);
+        $contentLength = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
+        if ($maxRequestSize > 0 && $contentLength > $maxRequestSize) {
+            $this->block(self::THREAT_PAYLOAD_TOO_LARGE, 'Request entity too large.', 413);
+            return false;
         }
 
         $ip = $this->getClientIp();
@@ -430,23 +452,24 @@ class Firewall
             return;
         }
 
-        $banFile = $this->getBanFilePath();
-        $bans = $this->readBanData($banFile);
+        $autoBanned = false;
+        $this->mutateBanData(function (array &$bans) use ($ip, $timestamp, $threatType, $config, &$autoBanned): void {
+            $record = $bans[$ip] ?? ['score' => 0, 'first_seen' => $timestamp, 'banned_until' => 0];
+            $record['score']++;
+            $record['last_seen'] = $timestamp;
+            $record['last_threat'] = $threatType;
 
-        $record = $bans[$ip] ?? ['score' => 0, 'first_seen' => $timestamp, 'banned_until' => 0];
-        $record['score']++;
-        $record['last_seen'] = $timestamp;
-        $record['last_threat'] = $threatType;
-
-        if ($record['score'] >= $config['max_threat_score']) {
-            $record['banned_until'] = $timestamp + $config['ban_duration'];
-            if (class_exists(Logger::class)) {
-                Logger::error("🛡️ Firewall IP Auto-Banned: {$ip} for {$config['ban_duration']}s due to repeated violations.");
+            if ($record['score'] >= $config['max_threat_score']) {
+                $record['banned_until'] = $timestamp + $config['ban_duration'];
+                $autoBanned = true;
             }
-        }
 
-        $bans[$ip] = $record;
-        $this->writeBanData($banFile, $bans);
+            $bans[$ip] = $record;
+        });
+
+        if ($autoBanned && class_exists(Logger::class)) {
+            Logger::error("🛡️ Firewall IP Auto-Banned: {$ip} for {$config['ban_duration']}s due to repeated violations.");
+        }
     }
 
     /**
@@ -454,25 +477,25 @@ class Firewall
      */
     public function isIpBanned(string $ip): bool
     {
-        $banFile = $this->getBanFilePath();
-        $bans = $this->readBanData($banFile);
+        $banned = false;
+        $this->mutateBanData(function (array &$bans) use ($ip, &$banned): void {
+            if (!isset($bans[$ip])) {
+                return;
+            }
 
-        if (!isset($bans[$ip])) {
-            return false;
-        }
+            $bannedUntil = (int) ($bans[$ip]['banned_until'] ?? 0);
+            if ($bannedUntil > time()) {
+                $banned = true;
+                return;
+            }
 
-        $bannedUntil = $bans[$ip]['banned_until'] ?? 0;
-        if ($bannedUntil > time()) {
-            return true;
-        }
+            // Expired ban/record — remove it.
+            if ($bannedUntil > 0 && $bannedUntil <= time()) {
+                unset($bans[$ip]);
+            }
+        });
 
-        // If previously banned and now expired, clean it up
-        if ($bannedUntil > 0 && $bannedUntil <= time()) {
-            unset($bans[$ip]);
-            $this->writeBanData($banFile, $bans);
-        }
-
-        return false;
+        return $banned;
     }
 
     /**
@@ -481,16 +504,59 @@ class Firewall
     public static function unban(string $ip): bool
     {
         $firewall = new self();
-        $banFile = $firewall->getBanFilePath();
-        $bans = $firewall->readBanData($banFile);
+        $removed = false;
+        $firewall->mutateBanData(function (array &$bans) use ($ip, &$removed): void {
+            if (isset($bans[$ip])) {
+                unset($bans[$ip]);
+                $removed = true;
+            }
+        });
+        return $removed;
+    }
 
-        if (isset($bans[$ip])) {
-            unset($bans[$ip]);
-            $firewall->writeBanData($banFile, $bans);
-            return true;
+    /**
+     * Atomically read-modify-write ban data under an exclusive lock and prune stale records.
+     */
+    protected function mutateBanData(callable $callback): void
+    {
+        $banFile = $this->getBanFilePath();
+        $dir = dirname($banFile);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
         }
 
-        return false;
+        $handle = @fopen($banFile, 'c+');
+        if ($handle === false) {
+            return;
+        }
+
+        try {
+            flock($handle, LOCK_EX);
+            rewind($handle);
+            $raw = stream_get_contents($handle);
+            $decoded = is_string($raw) && $raw !== '' ? json_decode($raw, true) : [];
+            $bans = is_array($decoded) ? $decoded : [];
+
+            $callback($bans);
+
+            // Prune expired bans and stale offender records (older than 24h).
+            $cutoff = time() - 86400;
+            foreach ($bans as $ip => $record) {
+                $bannedUntil = (int) ($record['banned_until'] ?? 0);
+                $lastSeen = (int) ($record['last_seen'] ?? 0);
+                if ($bannedUntil <= time() && $lastSeen < $cutoff) {
+                    unset($bans[$ip]);
+                }
+            }
+
+            ftruncate($handle, 0);
+            rewind($handle);
+            fwrite($handle, json_encode($bans, JSON_PRETTY_PRINT));
+            fflush($handle);
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
     }
 
     protected function getBanFilePath(): string
@@ -590,23 +656,24 @@ class Firewall
         }
 
         http_response_code($statusCode);
-        $incidentId = 'ACE-SEC-' . strtoupper(substr(md5(uniqid('', true)), 0, 10));
+        $incidentId = 'ACE-SEC-' . strtoupper(bin2hex(random_bytes(5)));
 
-        $path = $_SERVER['REQUEST_URI'] ?? '/';
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
         $isApi = str_starts_with($path, '/api/') ||
                  $path === '/api' ||
                  (isset($_SERVER['HTTP_ACCEPT']) && str_contains($_SERVER['HTTP_ACCEPT'], 'application/json'));
 
         if ($isApi) {
-            header('Content-Type: application/json; charset=UTF-8');
+            header('Content-Type: application/json; charset=utf-8');
             header('X-Ace-Firewall: Blocked');
             echo json_encode([
+                'success' => false,
                 'status' => 'blocked',
                 'error' => 'Security Threat Blocked',
                 'incident_id' => $incidentId,
                 'message' => $message,
                 'code' => $statusCode,
-            ], JSON_PRETTY_PRINT);
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             exit;
         }
 
@@ -621,6 +688,10 @@ class Firewall
      */
     protected function renderBlockPage(string $incidentId, string $message, int $statusCode): string
     {
+        $message = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $incidentId = htmlspecialchars($incidentId, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $statusLabel = $statusCode . ' ' . ($statusCode === 413 ? 'Payload Too Large' : ($statusCode === 400 ? 'Bad Request' : 'Forbidden'));
+
         return <<<HTML
 <!DOCTYPE html>
 <html lang="en">
@@ -699,7 +770,7 @@ class Firewall
         </div>
         <div class="meta">
             <span>Incident ID: <strong class="badge">{$incidentId}</strong></span>
-            <span>Status: <strong>{$statusCode} Forbidden</strong></span>
+            <span>Status: <strong>{$statusLabel}</strong></span>
         </div>
     </div>
 </body>

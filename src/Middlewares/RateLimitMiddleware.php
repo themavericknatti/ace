@@ -21,14 +21,20 @@ class RateLimitMiddleware extends Middleware
 
     protected function run(): void
     {
-        $ip = (new \Ace\Request())->ip();
+        $request = Application::$app->request;
+        $ip = $request->ip();
         $key = ($this->prefix ? $this->prefix . ':' : '') . $ip;
         $cacheDir = Application::$ROOT_DIR . '/storage/cache';
-        
+
         if (!is_dir($cacheDir)) {
-            mkdir($cacheDir, 0777, true);
+            mkdir($cacheDir, 0755, true);
         }
-        
+
+        // Probabilistically prune stale rate-limit files to prevent disk bloat.
+        if (random_int(1, 100) === 1) {
+            $this->pruneStaleFiles($cacheDir);
+        }
+
         $now = time();
         $cacheFile = $cacheDir . '/rate_limit_' . hash('sha256', $key) . '.json';
         $handle = fopen($cacheFile, 'c+');
@@ -63,6 +69,16 @@ class RateLimitMiddleware extends Middleware
         if ($data['count'] > $this->limit) {
             header('Retry-After: ' . $retryAfter);
             throw new \Exception("Too Many Requests", 429);
+        }
+    }
+
+    protected function pruneStaleFiles(string $cacheDir): void
+    {
+        $cutoff = time() - 86400;
+        foreach (glob($cacheDir . '/rate_limit_*.json') ?: [] as $file) {
+            if (is_file($file) && @filemtime($file) < $cutoff) {
+                @unlink($file);
+            }
         }
     }
 }

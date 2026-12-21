@@ -94,8 +94,11 @@ class Controller
 
             if ($request && $request->isAjax()) {
                 $response->json([
+                    'success' => false,
+                    'status'  => 'error',
                     'message' => 'The given data was invalid.',
                     'errors'  => $errors,
+                    'code'    => 422,
                 ], 422);
             }
 
@@ -114,7 +117,7 @@ class Controller
     /**
      * Return a JSON response.
      */
-    public function json(array $data, int $statusCode = 200): void
+    public function json(mixed $data, int $statusCode = 200): void
     {
         Application::$app->response->json($data, $statusCode);
     }
@@ -122,9 +125,10 @@ class Controller
     /**
      * Return a standardized success JSON response.
      */
-    public function success(string $message = 'Success', array $data = [], int $statusCode = 200): void
+    public function success(string $message = 'Success', mixed $data = [], int $statusCode = 200): void
     {
         $this->json([
+            'success' => true,
             'status'  => 'success',
             'message' => $message,
             'data'    => $data,
@@ -136,11 +140,14 @@ class Controller
      */
     public function error(string $message = 'Error', int $statusCode = 400, array $errors = []): void
     {
-        $this->json([
+        $payload = [
+            'success' => false,
             'status'  => 'error',
             'message' => $message,
+            'code'    => $statusCode,
             'errors'  => $errors,
-        ], $statusCode);
+        ];
+        $this->json($payload, $statusCode);
     }
 
     /**

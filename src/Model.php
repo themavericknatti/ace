@@ -104,6 +104,11 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     protected array $visible = [];
 
     /**
+     * Attribute type casts, e.g. ['id' => 'int', 'is_active' => 'bool', 'meta' => 'json'].
+     */
+    protected array $casts = [];
+
+    /**
      * Execute a callback within a database transaction.
      */
     public static function transaction(callable $callback): mixed
@@ -231,7 +236,7 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             return $this->relationCache[$name];
         }
         if (array_key_exists($name, $this->attributes)) {
-            return $this->attributes[$name];
+            return $this->castValue($name, $this->attributes[$name]);
         }
 
         // Dynamically resolve relationship methods if defined (e.g. $user->posts)
@@ -682,7 +687,9 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
         $pkValue = $this->{$primaryKey} ?? null;
         $isInsert = empty($pkValue);
 
-        if (!$isInsert) {
+        if (!$isInsert && !$this->exists) {
+            // Only probe the database when a primary key was set manually on a
+            // fresh model instance; hydrated models already know they exist.
             $stmtExists = $db->prepare("SELECT COUNT(*) FROM `$tableName` WHERE `$primaryKey` = :pk_val");
             $stmtExists->execute([':pk_val' => $pkValue]);
             if ((int)$stmtExists->fetchColumn() === 0) {
@@ -706,9 +713,9 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             if ($column === $primaryKey && empty($this->{$primaryKey})) {
                 continue; // Skip primary key on insert
             }
-            if (isset($this->attributes[$column])) {
+            if (array_key_exists($column, $this->attributes)) {
                 if ($isInsert || $this->isDirty($column) || in_array($column, [static::CREATED_AT, static::UPDATED_AT], true)) {
-                    $saveData[$column] = $this->attributes[$column];
+                    $saveData[$column] = $this->prepareCastForStorage($column, $this->attributes[$column]);
                 }
             }
         }
@@ -1093,7 +1100,52 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             }
         }
 
+        foreach ($attributes as $key => $value) {
+            $attributes[$key] = $this->castValue($key, $value);
+        }
+
         return $attributes;
+    }
+
+    /**
+     * Apply configured casts to an attribute value.
+     */
+    protected function castValue(string $name, mixed $value): mixed
+    {
+        $cast = $this->casts[$name] ?? null;
+        if ($cast === null || $value === null) {
+            return $value;
+        }
+
+        $cast = strtolower((string) $cast);
+        return match ($cast) {
+            'int', 'integer' => (int) $value,
+            'float', 'double', 'real' => (float) $value,
+            'bool', 'boolean' => filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? (bool) $value,
+            'string' => (string) $value,
+            'array', 'json', 'object' => is_array($value) || is_object($value)
+                ? $value
+                : (json_decode((string) $value, true) ?? []),
+            'date', 'datetime', 'timestamp' => is_numeric($value)
+                ? date('Y-m-d H:i:s', (int) $value)
+                : (string) $value,
+            default => $value,
+        };
+    }
+
+    /**
+     * Prepare a cast attribute for database storage.
+     */
+    protected function prepareCastForStorage(string $name, mixed $value): mixed
+    {
+        $cast = strtolower((string) ($this->casts[$name] ?? ''));
+        if (in_array($cast, ['array', 'json', 'object'], true) && (is_array($value) || is_object($value))) {
+            return json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
+        if (in_array($cast, ['bool', 'boolean'], true) && is_bool($value)) {
+            return $value ? 1 : 0;
+        }
+        return $value;
     }
 
     /**
@@ -1173,15 +1225,19 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
      */
     public static function paginate(int $perPage = 15, ?int $page = null, array $where = [], array $options = []): Paginator
     {
+        $configuredMax = isset(Application::$app) ? (Application::$app->config['pagination']['max_per_page'] ?? 100) : 100;
+        $maxPerPage = (int) ($options['max_per_page'] ?? $configuredMax);
+        $perPage = max(1, min($perPage, max(1, $maxPerPage)));
+
         $pageName = $options['pageName'] ?? $options['page_name'] ?? 'page';
         if ($page === null) {
             $req = Application::$app->request ?? null;
-            $rawPage = $req ? $req->get($pageName, 1) : ($_GET[$pageName] ?? 1);
+            $rawPage = $req ? $req->query($pageName, 1) : ($_GET[$pageName] ?? 1);
             $page = is_numeric($rawPage) ? (int)$rawPage : 1;
         }
 
         $total = static::count($where);
-        $lastPage = (int)ceil($total / $perPage);
+        $lastPage = (int) ceil($total / $perPage);
         if ($lastPage < 1) {
             $lastPage = 1;
         }

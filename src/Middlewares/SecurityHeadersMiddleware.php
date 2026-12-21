@@ -36,9 +36,6 @@ class SecurityHeadersMiddleware extends Middleware
         // 2. Prevent MIME type sniffing
         header('X-Content-Type-Options: nosniff');
 
-        // 3. Prevent XSS attacks in legacy browsers
-        header('X-XSS-Protection: 1; mode=block');
-
         // 4. Referrer Policy
         header('Referrer-Policy: strict-origin-when-cross-origin');
 
@@ -48,19 +45,21 @@ class SecurityHeadersMiddleware extends Middleware
         }
 
         // 6. Content Security Policy (CSP)
-        // Restricts where scripts, styles, fonts, and images can be loaded from.
-        // We whitelist popular CDNs, payment gateways, and image hosts to avoid blocking legitimate resources.
-        $frameAncestors = $isEmbed ? "frame-ancestors *;" : "frame-ancestors 'none';";
-        $cspHeader = "Content-Security-Policy: " .
-            "default-src 'self'; " .
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://code.jquery.com https://js.paystack.co https://checkout.flutterwave.com https://js.stripe.com; " .
-            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://maxcdn.bootstrapcdn.com https://unpkg.com https://fonts.googleapis.com; " .
-            "font-src 'self' data: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.gstatic.com; " .
-            "img-src 'self' data: https: blob:; " .
-            "connect-src 'self' https://api.paystack.co https://api.flutterwave.com https://api.stripe.com; " .
-            "frame-src 'self' https://checkout.paystack.com https://checkout.flutterwave.com https://js.stripe.com; " .
-            $frameAncestors;
-
-        header($cspHeader);
+        // Configurable via config/security.php; a nonce can be supplied for inline scripts.
+        $cspConfig = (array) (\Ace\Application::$app->config['security']['csp'] ?? []);
+        if (filter_var($cspConfig['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
+            $frameAncestors = $isEmbed ? "frame-ancestors *;" : "frame-ancestors 'none';";
+            $csp = $cspConfig['policy'] ?? (
+                "default-src 'self'; " .
+                "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://code.jquery.com https://js.paystack.co https://checkout.flutterwave.com https://js.stripe.com; " .
+                "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://maxcdn.bootstrapcdn.com https://unpkg.com https://fonts.googleapis.com; " .
+                "font-src 'self' data: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.gstatic.com; " .
+                "img-src 'self' data: https: blob:; " .
+                "connect-src 'self' https://api.paystack.co https://api.flutterwave.com https://api.stripe.com; " .
+                "frame-src 'self' https://checkout.paystack.com https://checkout.flutterwave.com https://js.stripe.com; " .
+                $frameAncestors
+            );
+            header('Content-Security-Policy: ' . $csp);
+        }
     }
 }

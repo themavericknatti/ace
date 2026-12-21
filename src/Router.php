@@ -16,6 +16,8 @@ class Router
     protected array $compiledRoutes = [];
     protected array $dynamicIndex = [];
     protected ?array $autoNamedRoutes = null;
+    protected ?array $currentRoute = null;
+    protected array $publicRoutes = [];
     public Request $request;
     public Response $response;
 
@@ -127,6 +129,82 @@ class Router
     {
         $key = strtolower($method) . ':' . $path;
         $this->routeMiddlewares[$key] = array_merge($this->routeMiddlewares[$key] ?? [], $middlewares);
+    }
+
+    /**
+     * Mark a route as publicly accessible (e.g. skip ApiKeyMiddleware).
+     */
+    public function markRoutePublic(string $method, string $path): void
+    {
+        $this->publicRoutes[strtolower($method) . ':' . $path] = true;
+    }
+
+    /**
+     * Whether the currently dispatching route was marked public.
+     */
+    public function isCurrentRoutePublic(): bool
+    {
+        if ($this->currentRoute === null) {
+            return false;
+        }
+        $key = strtolower($this->currentRoute['method']) . ':' . $this->currentRoute['path'];
+        return isset($this->publicRoutes[$key]);
+    }
+
+    /**
+     * Register conventional RESTful resource routes.
+     */
+    public function resource(string $prefix, string $controllerClass, array $options = []): void
+    {
+        $this->registerResourceRoutes($prefix, $controllerClass, $options, true);
+    }
+
+    /**
+     * Register conventional API resource routes (no create/edit HTML routes).
+     */
+    public function apiResource(string $prefix, string $controllerClass, array $options = []): void
+    {
+        $this->registerResourceRoutes($prefix, $controllerClass, $options, false);
+    }
+
+    protected function registerResourceRoutes(string $prefix, string $controllerClass, array $options, bool $withForms): void
+    {
+        $prefix = '/' . trim($prefix, '/');
+        $only = isset($options['only']) ? array_map('strtolower', (array) $options['only']) : null;
+        $except = isset($options['except']) ? array_map('strtolower', (array) $options['except']) : [];
+        $middleware = $options['middleware'] ?? [];
+        $namePrefix = $options['name'] ?? trim(str_replace('/', '.', $prefix), '.');
+
+        $routes = [
+            ['get', '', 'index', '', 'index'],
+            ['get', '/create', 'create', '', 'create'],
+            ['post', '', 'store', '', 'store'],
+            ['get', '/{id}', 'show', '', 'show'],
+            ['get', '/{id}/edit', 'edit', '', 'edit'],
+            ['put', '/{id}', 'update', '/{id}', 'update'],
+            ['patch', '/{id}', 'update', '/{id}', 'update'],
+            ['delete', '/{id}', 'destroy', '/{id}', 'destroy'],
+        ];
+
+        foreach ($routes as [$method, $suffix, $action, $paramSuffix, $routeName]) {
+            if (!$withForms && in_array($action, ['create', 'edit'], true)) {
+                continue;
+            }
+            if ($only !== null && !in_array($action, $only, true)) {
+                continue;
+            }
+            if (in_array($action, $except, true)) {
+                continue;
+            }
+
+            $path = rtrim($prefix . $suffix, '/') ?: '/';
+            $route = $this->{$method}($path, [$controllerClass, $action]);
+            $route->name($namePrefix . '.' . $routeName);
+
+            if (!empty($middleware)) {
+                $route->middleware(...((array) $middleware));
+            }
+        }
     }
 
     /**
@@ -319,6 +397,7 @@ class Router
         }
 
         if (array_key_exists($path, $this->routes[$method])) {
+            $this->currentRoute = ['method' => $method, 'path' => $path];
             $this->executeRouteMiddlewares($method, $path);
             return [true, $this->executeCallback($this->routes[$method][$path])];
         }
@@ -326,6 +405,7 @@ class Router
         $match = $this->matchDynamicRoute($method, $path);
         if ($match !== null) {
             [$route, $params] = $match;
+            $this->currentRoute = ['method' => $method, 'path' => $route];
             $this->executeRouteMiddlewares($method, $route);
             return [true, $this->executeCallback($this->routes[$method][$route], $params)];
         }
@@ -415,7 +495,16 @@ class Router
         }
 
         if (count($candidates) > 1) {
-            usort($candidates, static fn(array $a, array $b): int => $a['order'] <=> $b['order']);
+            // Prefer more specific routes (more literal segments / characters),
+            // preserving registration order for ties.
+            usort($candidates, function (array $a, array $b): int {
+                $scoreA = $this->routeSpecificity($a['path']);
+                $scoreB = $this->routeSpecificity($b['path']);
+                if ($scoreA !== $scoreB) {
+                    return $scoreB <=> $scoreA;
+                }
+                return $a['order'] <=> $b['order'];
+            });
         }
 
         foreach ($candidates as $candidate) {
@@ -431,6 +520,25 @@ class Router
         }
 
         return null;
+    }
+
+    /**
+     * Score a route by how specific its literal segments are.
+     */
+    protected function routeSpecificity(string $route): int
+    {
+        $score = 0;
+        foreach (explode('/', trim($route, '/')) as $segment) {
+            if ($segment === '') {
+                continue;
+            }
+            if (str_contains($segment, '{')) {
+                $score += 5;
+            } else {
+                $score += 100 + strlen($segment);
+            }
+        }
+        return $score;
     }
 
     /**
@@ -606,14 +714,38 @@ class Router
 
         foreach ($parameters as $parameter) {
             $name = $parameter->getName();
+            $type = $parameter->getType();
+            $typeName = $type instanceof ReflectionNamedType ? $type->getName() : null;
+
             if (array_key_exists($name, $params)) {
-                $arguments[] = $params[$name];
+                $value = $params[$name];
+
+                // Implicit route model binding: {user} + User $user => User::findOrFail($id)
+                if ($typeName !== null && !$type->isBuiltin() && class_exists($typeName)
+                    && is_subclass_of($typeName, Model::class) && $value !== null) {
+                    $arguments[] = $typeName::query()->findOrFail($value);
+                    continue;
+                }
+
+                // Cast scalar route parameters to declared builtin types.
+                if ($value !== null && $type instanceof ReflectionNamedType && $type->isBuiltin()) {
+                    $value = match ($typeName) {
+                        'int' => (int) $value,
+                        'float' => (float) $value,
+                        'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? (bool) $value,
+                        default => (string) $value,
+                    };
+                }
+
+                if ($value === null && $parameter->isDefaultValueAvailable()) {
+                    $arguments[] = $parameter->getDefaultValue();
+                } else {
+                    $arguments[] = $value;
+                }
                 continue;
             }
 
-            $type = $parameter->getType();
-            if ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
-                $typeName = $type->getName();
+            if ($typeName !== null && !$type->isBuiltin()) {
                 if ($typeName === Request::class || $typeName === 'Ace\\Request') {
                     $arguments[] = $this->request;
                     continue;
@@ -632,8 +764,6 @@ class Router
 
             if ($parameter->isDefaultValueAvailable()) {
                 $arguments[] = $parameter->getDefaultValue();
-            } elseif ($parameter->isOptional()) {
-                $arguments[] = null;
             } else {
                 $arguments[] = null;
             }
@@ -671,11 +801,7 @@ class Router
             $arguments = $this->resolveCallableArguments($reflection, $params);
             $result = call_user_func_array([$controller, $action], $arguments);
 
-            if ($result instanceof JsonResource) {
-                return $result->toResponse($this->request);
-            }
-
-            return $result;
+            return $this->normalizeResult($result);
         }
 
         if (is_callable($callback)) {
@@ -684,14 +810,29 @@ class Router
             $arguments = $this->resolveCallableArguments($reflection, $params);
             $result = call_user_func_array($callback, $arguments);
 
-            if ($result instanceof JsonResource) {
-                return $result->toResponse($this->request);
-            }
-
-            return $result;
+            return $this->normalizeResult($result);
         }
 
         throw new Exception("Route callback is not valid", 500);
+    }
+
+    /**
+     * Convert framework response objects into the final route result.
+     */
+    protected function normalizeResult(mixed $result): mixed
+    {
+        if ($result instanceof JsonResource) {
+            return $result->toResponse($this->request);
+        }
+
+        if ($result instanceof JsonSerializable || is_array($result)) {
+            if (!headers_sent()) {
+                header('Content-Type: application/json; charset=utf-8');
+            }
+            return json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
+
+        return $result;
     }
 
     /**

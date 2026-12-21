@@ -86,10 +86,12 @@ class ApiKey
      */
     public static function validate(string $plainKey): array|false
     {
-        $db = Application::$app->db;
+        $app = Application::$app ?? null;
+        $db = $app?->db;
         if (!$db) {
             return false;
         }
+        $config = $app->config['security']['api_key'] ?? [];
 
         $keyHash = hash('sha256', $plainKey);
 
@@ -110,14 +112,19 @@ class ApiKey
             return false;
         }
 
-        // Update last_used_at
-        $updateStmt = $db->prepare("
-            UPDATE api_keys SET last_used_at = :now WHERE id = :id
-        ");
-        $updateStmt->execute([
-            'now' => date('Y-m-d H:i:s'),
-            'id'  => $record['id'],
-        ]);
+        // Update last_used_at, throttled to avoid a write on every API request.
+        $throttle = (int) ($config['last_used_throttle'] ?? 60);
+        $lastUsed = !empty($record['last_used_at']) ? strtotime((string) $record['last_used_at']) : false;
+        if ($throttle <= 0 || $lastUsed === false || (time() - $lastUsed) >= $throttle) {
+            $updateStmt = $db->prepare("
+                UPDATE api_keys SET last_used_at = :now WHERE id = :id
+            ");
+            $updateStmt->execute([
+                'now' => date('Y-m-d H:i:s'),
+                'id'  => $record['id'],
+            ]);
+            $record['last_used_at'] = date('Y-m-d H:i:s');
+        }
 
         // Decode permissions
         $record['permissions'] = json_decode($record['permissions'] ?? '["*"]', true);
@@ -142,6 +149,22 @@ class ApiKey
             UPDATE api_keys SET is_active = 0 WHERE prefix = :prefix
         ");
         $stmt->execute(['prefix' => $prefix]);
+
+        return $stmt->rowCount() > 0;
+    }
+
+    /**
+     * Revoke a specific API key by its numeric ID.
+     */
+    public static function revokeById(int $id): bool
+    {
+        $db = Application::$app->db ?? null;
+        if (!$db) {
+            return false;
+        }
+
+        $stmt = $db->prepare("UPDATE api_keys SET is_active = 0 WHERE id = :id AND is_active = 1");
+        $stmt->execute(['id' => $id]);
 
         return $stmt->rowCount() > 0;
     }

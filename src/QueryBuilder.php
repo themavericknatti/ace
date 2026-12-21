@@ -14,10 +14,13 @@ class QueryBuilder
     protected array $joins = [];
     protected array $wheres = [];
     protected array $orWheres = [];
+    /** @var array<int, array{sql: string, boolean: string}> Ordered boolean conditions */
+    protected array $conditions = [];
     protected array $params = [];
     protected array $groupBys = [];
     protected array $havings = [];
-    protected ?string $orderBy = null;
+    /** @var string[] */
+    protected array $orderBys = [];
     protected ?string $lockMode = null;
     protected ?int $limit = null;
     protected ?int $offset = null;
@@ -91,8 +94,7 @@ class QueryBuilder
     }
 
     /**
-     * Set specific columns to select.
-     * Supports 'id', 'table.column', 'table.*', etc.
+     * Eager-load one or more relations (e.g. with(['posts', 'profile'])).
      */
     public function with(array|string $relations): self
     {
@@ -247,49 +249,108 @@ class QueryBuilder
      * - where('status', 'active')
      * - where('age', '>', 21)
      * - where('age', 21, '>') (backward-compatible)
+     * - where(function (QueryBuilder $q) { ... }) for grouped conditions
      */
-    public function where(string $column, mixed $arg2, mixed $arg3 = null): self
+    public function where(string|callable $column, mixed $arg2 = null, mixed $arg3 = null): self
     {
-        [$operator, $value] = $this->resolveWhereArgs(func_num_args(), $arg2, $arg3);
+        if (is_callable($column)) {
+            return $this->whereGroup($column, 'AND');
+        }
 
-        $cleanColumn = preg_replace('/[^a-zA-Z0-9_.]/', '', $column);
-        $paramName = 'p_' . count($this->params) . '_' . preg_replace('/[^a-zA-Z0-9]/', '', $cleanColumn);
-
-        $colRef = $this->wrapColumn($cleanColumn);
-        $this->wheres[] = "{$colRef} {$operator} :{$paramName}";
-        $this->params[$paramName] = $value;
-
-        return $this;
+        return $this->addColumnCondition($column, $arg2, $arg3, func_num_args(), 'AND');
     }
 
     /**
      * Add an OR WHERE clause.
      */
-    public function orWhere(string $column, mixed $arg2, mixed $arg3 = null): self
+    public function orWhere(string $column, mixed $arg2 = null, mixed $arg3 = null): self
     {
-        [$operator, $value] = $this->resolveWhereArgs(func_num_args(), $arg2, $arg3);
+        return $this->addColumnCondition($column, $arg2, $arg3, func_num_args(), 'OR');
+    }
+
+    protected function addColumnCondition(string $column, mixed $arg2, mixed $arg3, int $numArgs, string $boolean): self
+    {
+        [$operator, $value] = $this->resolveWhereArgs($numArgs, $arg2, $arg3);
+
+        if ($operator === 'ILIKE') {
+            $driver = $this->getDatabase()?->getDriver() ?? 'mysql';
+            if (!in_array($driver, ['pgsql', 'postgres', 'postgresql'], true)) {
+                $operator = 'LIKE';
+            }
+        }
 
         $cleanColumn = preg_replace('/[^a-zA-Z0-9_.]/', '', $column);
-        $paramName = 'p_' . count($this->params) . '_' . preg_replace('/[^a-zA-Z0-9]/', '', $cleanColumn);
-
         $colRef = $this->wrapColumn($cleanColumn);
-        $this->orWheres[] = "{$colRef} {$operator} :{$paramName}";
-        $this->params[$paramName] = $value;
 
+        if ($value === null && in_array($operator, ['=', 'IS'], true)) {
+            $this->addSqlCondition("{$colRef} IS NULL", $boolean);
+            return $this;
+        }
+        if ($value === null && in_array($operator, ['!=', '<>', 'IS NOT'], true)) {
+            $this->addSqlCondition("{$colRef} IS NOT NULL", $boolean);
+            return $this;
+        }
+
+        $paramName = 'p_' . count($this->params) . '_' . preg_replace('/[^a-zA-Z0-9]/', '', $cleanColumn);
+        $this->params[$paramName] = $value;
+        $this->addSqlCondition("{$colRef} {$operator} :{$paramName}", $boolean);
+
+        return $this;
+    }
+
+    /**
+     * Group conditions into a parenthesized sub-expression:
+     *   ->where(function ($q) { $q->where('a', 1)->orWhere('b', 2); })
+     */
+    public function whereGroup(callable $callback, string $boolean = 'AND'): self
+    {
+        $sub = new static($this->modelClass);
+        $sub->onConnection($this->connection);
+
+        $callback($sub);
+
+        $sql = $this->compileConditionSequence($sub->conditions);
+        if ($sql === '') {
+            return $this;
+        }
+
+        $prefix = 'grp' . count($this->params) . '_';
+        foreach ($sub->params as $key => $value) {
+            $newKey = $prefix . $key;
+            $sql = str_replace(':' . $key, ':' . $newKey, $sql);
+            $this->params[$newKey] = $value;
+        }
+
+        $this->addSqlCondition('(' . $sql . ')', $boolean);
+        return $this;
+    }
+
+    /**
+     * Execute the callback only when the value is truthy.
+     */
+    public function when(mixed $value, callable $callback, ?callable $default = null): self
+    {
+        if ($value) {
+            $callback($this, $value);
+        } elseif ($default !== null) {
+            $default($this, $value);
+        }
         return $this;
     }
 
     /**
      * Add a WHERE IN clause.
      */
-    public function whereIn(string $column, array $values): self
+    public function whereIn(string $column, array $values, string $boolean = 'AND'): self
     {
+        $cleanColumn = preg_replace('/[^a-zA-Z0-9_.]/', '', $column);
+        $colRef = $this->wrapColumn($cleanColumn);
+
         if (empty($values)) {
-            $this->wheres[] = '0 = 1';
+            $this->addSqlCondition($boolean === 'OR' ? '1 = 1' : '0 = 1', $boolean);
             return $this;
         }
 
-        $cleanColumn = preg_replace('/[^a-zA-Z0-9_.]/', '', $column);
         $placeholders = [];
         $prefix = 'in_' . count($this->params) . '_';
         foreach (array_values($values) as $i => $val) {
@@ -298,57 +359,172 @@ class QueryBuilder
             $this->params[$paramName] = $val;
         }
 
-        $colRef = $this->wrapColumn($cleanColumn);
-        $this->wheres[] = "$colRef IN (" . implode(', ', $placeholders) . ")";
+        $this->addSqlCondition("$colRef IN (" . implode(', ', $placeholders) . ")", $boolean);
         return $this;
+    }
+
+    public function orWhereIn(string $column, array $values): self
+    {
+        return $this->whereIn($column, $values, 'OR');
+    }
+
+    public function whereNotIn(string $column, array $values, string $boolean = 'AND'): self
+    {
+        $colRef = $this->wrapColumn($column);
+
+        if (empty($values)) {
+            $this->addSqlCondition('1 = 1', $boolean);
+            return $this;
+        }
+
+        $placeholders = [];
+        $prefix = 'notin_' . count($this->params) . '_';
+        foreach (array_values($values) as $i => $val) {
+            $paramName = $prefix . $i;
+            $placeholders[] = ":$paramName";
+            $this->params[$paramName] = $val;
+        }
+
+        $this->addSqlCondition("$colRef NOT IN (" . implode(', ', $placeholders) . ")", $boolean);
+        return $this;
+    }
+
+    public function orWhereNotIn(string $column, array $values): self
+    {
+        return $this->whereNotIn($column, $values, 'OR');
     }
 
     /**
      * Add a WHERE column IS NULL clause.
      */
-    public function whereNull(string $column): self
+    public function whereNull(string $column, string $boolean = 'AND'): self
     {
         $colRef = $this->wrapColumn($column);
-        $this->wheres[] = "$colRef IS NULL";
+        $this->addSqlCondition("$colRef IS NULL", $boolean);
         return $this;
+    }
+
+    public function orWhereNull(string $column): self
+    {
+        return $this->whereNull($column, 'OR');
     }
 
     /**
      * Add a WHERE column IS NOT NULL clause.
      */
-    public function whereNotNull(string $column): self
+    public function whereNotNull(string $column, string $boolean = 'AND'): self
     {
         $colRef = $this->wrapColumn($column);
-        $this->wheres[] = "$colRef IS NOT NULL";
+        $this->addSqlCondition("$colRef IS NOT NULL", $boolean);
         return $this;
+    }
+
+    public function orWhereNotNull(string $column): self
+    {
+        return $this->whereNotNull($column, 'OR');
     }
 
     /**
      * Add a WHERE BETWEEN clause.
      */
-    public function whereBetween(string $column, mixed $min, mixed $max): self
+    public function whereBetween(string $column, mixed $min, mixed $max, string $boolean = 'AND'): self
     {
         $colRef = $this->wrapColumn($column);
         $paramMin = 'btwn_' . count($this->params) . '_min';
         $paramMax = 'btwn_' . count($this->params) . '_max';
 
-        $this->wheres[] = "$colRef BETWEEN :$paramMin AND :$paramMax";
         $this->params[$paramMin] = $min;
         $this->params[$paramMax] = $max;
+        $this->addSqlCondition("$colRef BETWEEN :$paramMin AND :$paramMax", $boolean);
+        return $this;
+    }
+
+    public function orWhereBetween(string $column, mixed $min, mixed $max): self
+    {
+        return $this->whereBetween($column, $min, $max, 'OR');
+    }
+
+    /**
+     * Add a LIKE clause with escaped wildcards.
+     */
+    public function whereLike(string $column, string $term, string $boolean = 'AND', bool $caseInsensitive = false): self
+    {
+        $colRef = $this->wrapColumn($column);
+        $escaped = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $term);
+        $pattern = '%' . $escaped . '%';
+        $paramName = 'like_' . count($this->params) . '_' . preg_replace('/[^a-zA-Z0-9]/', '', $column);
+        $this->params[$paramName] = $pattern;
+
+        if ($caseInsensitive) {
+            $this->addSqlCondition("LOWER({$colRef}) LIKE LOWER(:{$paramName}) ESCAPE '!'", $boolean);
+        } else {
+            $this->addSqlCondition("{$colRef} LIKE :{$paramName} ESCAPE '!'", $boolean);
+        }
+        return $this;
+    }
+
+    public function orWhereLike(string $column, string $term, bool $caseInsensitive = false): self
+    {
+        return $this->whereLike($column, $term, 'OR', $caseInsensitive);
+    }
+
+    /**
+     * Search across one or more columns with LIKE, grouped as an OR expression.
+     */
+    public function search(array $columns, string $term): self
+    {
+        $term = trim($term);
+        $columns = array_values(array_filter(array_map('strval', $columns), static fn($c) => $c !== ''));
+        if ($term === '' || empty($columns)) {
+            return $this;
+        }
+
+        $sub = new static($this->modelClass);
+        $sub->onConnection($this->connection);
+        foreach ($columns as $i => $column) {
+            $sub->whereLike($column, $term, $i === 0 ? 'AND' : 'OR', true);
+        }
+
+        $sql = $this->compileConditionSequence($sub->conditions);
+        $prefix = 'search' . count($this->params) . '_';
+        foreach ($sub->params as $key => $value) {
+            $newKey = $prefix . $key;
+            $sql = str_replace(':' . $key, ':' . $newKey, $sql);
+            $this->params[$newKey] = $value;
+        }
+        $this->addSqlCondition('(' . $sql . ')', 'AND');
         return $this;
     }
 
     /**
      * Add a raw WHERE clause.
      */
-    public function whereRaw(string $sql, array $bindings = []): self
+    public function whereRaw(string $sql, array $bindings = [], string $boolean = 'AND'): self
     {
-        $this->wheres[] = $sql;
         foreach ($bindings as $key => $val) {
             $paramName = is_string($key) ? ltrim($key, ':') : 'raw_' . count($this->params) . '_' . $key;
             $this->params[$paramName] = $val;
         }
+        $this->addSqlCondition($sql, $boolean);
         return $this;
+    }
+
+    public function orWhereRaw(string $sql, array $bindings = []): self
+    {
+        return $this->whereRaw($sql, $bindings, 'OR');
+    }
+
+    protected function addSqlCondition(string $sql, string $boolean = 'AND'): void
+    {
+        $boolean = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
+        $this->conditions[] = ['sql' => $sql, 'boolean' => $boolean];
+
+        // Keep the legacy arrays populated for backward compatibility.
+        if ($boolean === 'OR') {
+            $this->orWheres[] = $sql;
+        } else {
+            $this->wheres[] = $sql;
+        }
     }
 
     /**
@@ -387,14 +563,36 @@ class QueryBuilder
     }
 
     /**
-     * Set ORDER BY clause.
+     * Set ORDER BY clause. Multiple calls accumulate additional sort columns.
      */
     public function orderBy(string $column, string $direction = 'ASC'): self
     {
         $direction = strtoupper(trim($direction)) === 'DESC' ? 'DESC' : 'ASC';
         $colRef = $this->wrapColumn($column);
-        $this->orderBy = "{$colRef} {$direction}";
+        $this->orderBys[] = "{$colRef} {$direction}";
         return $this;
+    }
+
+    /**
+     * Add a raw ORDER BY expression (developer-provided SQL only).
+     */
+    public function orderByRaw(string $expression): self
+    {
+        $expression = trim($expression);
+        if ($expression !== '') {
+            $this->orderBys[] = $expression;
+        }
+        return $this;
+    }
+
+    /**
+     * Set limit/offset for a page number (1-based).
+     */
+    public function forPage(int $page, int $perPage = 15): self
+    {
+        $page = max(1, $page);
+        $perPage = max(1, $perPage);
+        return $this->limit($perPage)->offset(($page - 1) * $perPage);
     }
 
     /**
@@ -447,9 +645,25 @@ class QueryBuilder
     public function toSql(): string
     {
         $sql = $this->buildSelectSql($this->select);
+        $sql .= $this->compileOrderLimitOffset();
 
-        if ($this->orderBy) {
-            $sql .= " ORDER BY {$this->orderBy}";
+        $lockClause = $this->compileLockClause();
+        if ($lockClause !== '') {
+            $sql .= ' ' . $lockClause;
+        }
+
+        return $sql;
+    }
+
+    /**
+     * Compile ORDER BY / LIMIT / OFFSET clauses with driver-safe offset handling.
+     */
+    protected function compileOrderLimitOffset(): string
+    {
+        $sql = '';
+
+        if (!empty($this->orderBys)) {
+            $sql .= ' ORDER BY ' . implode(', ', $this->orderBys);
         }
 
         if ($this->limit !== null) {
@@ -457,12 +671,18 @@ class QueryBuilder
         }
 
         if ($this->offset !== null) {
+            if ($this->limit === null) {
+                // MySQL/MariaDB require LIMIT before OFFSET; SQLite uses LIMIT -1.
+                $driver = $this->getDatabase()?->getDriver() ?? 'mysql';
+                if ($driver === 'sqlite') {
+                    $sql .= ' LIMIT -1';
+                } elseif (in_array($driver, ['pgsql', 'postgres', 'postgresql'], true)) {
+                    // PostgreSQL supports OFFSET without LIMIT.
+                } else {
+                    $sql .= ' LIMIT 18446744073709551615';
+                }
+            }
             $sql .= " OFFSET {$this->offset}";
-        }
-
-        $lockClause = $this->compileLockClause();
-        if ($lockClause !== '') {
-            $sql .= ' ' . $lockClause;
         }
 
         return $sql;
@@ -590,15 +810,7 @@ class QueryBuilder
             : $this->wrapColumn($column);
 
         $sql = $this->buildSelectSql($columns);
-        if ($this->orderBy) {
-            $sql .= " ORDER BY {$this->orderBy}";
-        }
-        if ($this->limit !== null) {
-            $sql .= " LIMIT {$this->limit}";
-        }
-        if ($this->offset !== null) {
-            $sql .= " OFFSET {$this->offset}";
-        }
+        $sql .= $this->compileOrderLimitOffset();
 
         $statement = $this->executeStatement($sql);
         if (!$statement) {
@@ -734,18 +946,23 @@ class QueryBuilder
      * @param string $pageName Query parameter name for page number
      * @return Paginator
      */
-    public function paginate(int $perPage = 15, ?int $page = null, string $pageName = 'page'): Paginator
+    public function paginate(int $perPage = 15, ?int $page = null, string $pageName = 'page', ?int $maxPerPage = null): Paginator
     {
+        $configuredMax = isset(Application::$app) ? (Application::$app->config['pagination']['max_per_page'] ?? 100) : 100;
+        $maxPerPage = $maxPerPage ?? (int) $configuredMax;
+        $maxPerPage = max(1, $maxPerPage);
+        $perPage = max(1, min($perPage, $maxPerPage));
+
         if ($page === null) {
             $req = Application::$app->request ?? null;
-            $rawPage = $req ? $req->get($pageName, 1) : ($_GET[$pageName] ?? 1);
+            $rawPage = $req ? $req->query($pageName, 1) : ($_GET[$pageName] ?? 1);
             $page = is_numeric($rawPage) ? (int)$rawPage : 1;
         }
 
-        $page = max(1, $page);
-
         // Calculate total count before applying limit/offset
         $total = $this->count();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = max(1, min($page, $lastPage));
 
         // Apply limit and offset for this page
         $this->limit($perPage)->offset(($page - 1) * $perPage);
@@ -922,7 +1139,6 @@ class QueryBuilder
      */
     protected function compileWheres(): string
     {
-        $wheres = $this->wheres;
         $softDeleteClause = null;
         if ($this->isModelSoftDelete()) {
             $deletedAtCol = defined("{$this->modelClass}::DELETED_AT")
@@ -937,16 +1153,7 @@ class QueryBuilder
             }
         }
 
-        $whereClause = '';
-        if (!empty($wheres)) {
-            $whereClause = '(' . implode(' AND ', $wheres) . ')';
-        }
-        if (!empty($this->orWheres)) {
-            $orParts = implode(' OR ', $this->orWheres);
-            $whereClause = $whereClause !== ''
-                ? $whereClause . ' OR ' . $orParts
-                : $orParts;
-        }
+        $whereClause = $this->compileConditionSequence($this->conditions);
 
         if ($softDeleteClause !== null) {
             $whereClause = $whereClause !== ''
@@ -958,11 +1165,57 @@ class QueryBuilder
     }
 
     /**
+     * Compile an ordered list of AND/OR conditions into SQL preserving grouping.
+     * Simple "AND block followed by trailing ORs" keeps the compact legacy format.
+     */
+    protected function compileConditionSequence(array $conditions): string
+    {
+        if (empty($conditions)) {
+            return '';
+        }
+
+        $startsWithAnd = $conditions[0]['boolean'] === 'AND';
+        $andParts = [];
+        $orParts = [];
+        $andAfterOr = false;
+        $seenOr = false;
+
+        foreach ($conditions as $condition) {
+            if ($condition['boolean'] === 'OR') {
+                $seenOr = true;
+                $orParts[] = $condition['sql'];
+            } else {
+                if ($seenOr) {
+                    $andAfterOr = true;
+                }
+                $andParts[] = $condition['sql'];
+            }
+        }
+
+        if ($startsWithAnd && !$andAfterOr) {
+            $clause = '(' . implode(' AND ', $andParts) . ')';
+            if (!empty($orParts)) {
+                $clause .= ' OR ' . implode(' OR ', $orParts);
+            }
+            return $clause;
+        }
+
+        $expr = $conditions[0]['sql'];
+        $count = count($conditions);
+        for ($i = 1; $i < $count; $i++) {
+            $op = $conditions[$i]['boolean'] === 'OR' ? 'OR' : 'AND';
+            $expr = '(' . $expr . ' ' . $op . ' ' . $conditions[$i]['sql'] . ')';
+        }
+
+        return $expr;
+    }
+
+    /**
      * Flexibly parse 2-argument or 3-argument WHERE calls.
      */
     protected function resolveWhereArgs(int $numArgs, mixed $arg2, mixed $arg3): array
     {
-        if ($numArgs === 2 || $arg3 === null) {
+        if ($numArgs <= 2) {
             return ['=', $arg2];
         }
 

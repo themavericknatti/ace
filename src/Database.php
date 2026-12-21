@@ -11,6 +11,72 @@ class Database
     protected int $transactionLevel = 0;
     protected static array $connections = [];
     protected array $tableColumnsCache = [];
+    protected array|false|null $fileSchemaCache = null;
+
+    /**
+     * Persistent schema cache file path.
+     */
+    protected static function schemaCacheFile(): string
+    {
+        $rootDir = Application::$ROOT_DIR ?? dirname(__DIR__);
+        return rtrim($rootDir, '/\\') . '/storage/framework/schema_cache.php';
+    }
+
+    /**
+     * Whether cross-request schema caching is enabled (defaults on in production).
+     */
+    protected function schemaCacheEnabled(): bool
+    {
+        $env = strtolower((string) ($_ENV['APP_ENV'] ?? 'production'));
+        $default = $env === 'production';
+        $value = $_ENV['DB_SCHEMA_CACHE'] ?? null;
+        return $value === null ? $default : filter_var($value, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * Clear the persistent schema cache (call after migrations).
+     */
+    public static function clearSchemaCache(): void
+    {
+        $file = self::schemaCacheFile();
+        if (is_file($file)) {
+            @unlink($file);
+        }
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($file, true);
+        }
+    }
+
+    protected function loadFileSchemaCache(): array
+    {
+        if ($this->fileSchemaCache === false) {
+            return [];
+        }
+        if ($this->fileSchemaCache === null) {
+            $file = self::schemaCacheFile();
+            if (is_file($file)) {
+                $data = @include $file;
+                $this->fileSchemaCache = is_array($data) ? $data : [];
+            } else {
+                $this->fileSchemaCache = [];
+            }
+        }
+        return $this->fileSchemaCache;
+    }
+
+    protected function saveFileSchemaCache(array $cache): void
+    {
+        $this->fileSchemaCache = $cache;
+        $file = self::schemaCacheFile();
+        $dir = dirname($file);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+        $tmp = $file . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($tmp, "<?php\nreturn " . var_export($cache, true) . ";\n", LOCK_EX) !== false) {
+            @rename($tmp, $file);
+        }
+    }
 
     public function getDriver(): string
     {
@@ -71,7 +137,8 @@ class Database
                     $tempPdo = new PDO($tempDsn, $username, $password, [
                         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION
                     ]);
-                    $tempPdo->exec("CREATE DATABASE IF NOT EXISTS `$dbName` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+                    $safeDbName = str_replace('`', '``', $dbName);
+                    $tempPdo->exec("CREATE DATABASE IF NOT EXISTS `$safeDbName` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
                     
                     // Re-attempt connecting with dbName
                     $this->pdo = new PDO($dsn, $username, $password, [
@@ -254,6 +321,18 @@ class Database
         if (isset($this->tableColumnsCache[$table])) {
             return $this->tableColumnsCache[$table];
         }
+
+        $persistent = $this->schemaCacheEnabled();
+        $cacheKey = null;
+        if ($persistent) {
+            $config = Application::$app->config['db'] ?? [];
+            $cacheKey = $this->getDriver() . '|' . ($config['database'] ?? '') . '|' . $table;
+            $fileCache = $this->loadFileSchemaCache();
+            if (isset($fileCache[$cacheKey]) && is_array($fileCache[$cacheKey])) {
+                return $this->tableColumnsCache[$table] = $fileCache[$cacheKey];
+            }
+        }
+
         try {
             $driver = $this->getDriver();
             if ($driver === 'sqlite') {
@@ -267,11 +346,19 @@ class Database
                 $statement->execute(['table' => $table]);
                 $columns = $statement->fetchAll(PDO::FETCH_COLUMN);
             } else {
-                $statement = $this->pdo->prepare("DESCRIBE `$table`");
+                $safeTable = preg_replace('/[^A-Za-z0-9_]/', '', $table);
+                $statement = $this->pdo->prepare("DESCRIBE `{$safeTable}`");
                 $statement->execute();
                 $columns = $statement->fetchAll(PDO::FETCH_COLUMN);
             }
             $this->tableColumnsCache[$table] = $columns;
+
+            if ($persistent && $cacheKey !== null && !empty($columns)) {
+                $fileCache = $this->loadFileSchemaCache();
+                $fileCache[$cacheKey] = $columns;
+                $this->saveFileSchemaCache($fileCache);
+            }
+
             return $columns;
         } catch (Exception $e) {
             // Table might not exist yet
@@ -285,7 +372,8 @@ class Database
     public function tableExists(string $table): bool
     {
         try {
-            $result = $this->pdo->query("SELECT 1 FROM `$table` LIMIT 1");
+            $safeTable = preg_replace('/[^A-Za-z0-9_]/', '', $table);
+            $result = $this->pdo->query("SELECT 1 FROM `{$safeTable}` LIMIT 1");
             return $result !== false;
         } catch (Exception $e) {
             return false;

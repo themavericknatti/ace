@@ -128,9 +128,12 @@ class Paginator implements ArrayAccess, Countable, IteratorAggregate, JsonSerial
             $this->path = $this->resolveCurrentPath();
         }
 
-        // Initialize query parameters preserving current $_GET
+        // Initialize query parameters preserving current $_GET (excluding credentials)
         $this->query = $options['query'] ?? $_GET ?? [];
         unset($this->query[$this->pageName]);
+        foreach (['api_key', 'apikey', 'token', 'access_token', 'refresh_token', 'password', 'secret'] as $sensitiveKey) {
+            unset($this->query[$sensitiveKey]);
+        }
 
         if (isset($options['fragment'])) {
             $this->fragment = $options['fragment'];
@@ -1194,6 +1197,12 @@ HTML;
             'prev_page'    => $this->previousPage(),
             'from'         => $this->firstItem(),
             'to'           => $this->lastItem(),
+            'links'        => [
+                'first' => $this->url(1),
+                'last' => $this->url($this->lastPage),
+                'prev' => $this->previousPageUrl(),
+                'next' => $this->nextPageUrl(),
+            ],
         ];
     }
 

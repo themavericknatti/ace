@@ -5,6 +5,9 @@ namespace Ace;
 class Request
 {
     protected ?string $rawRequestContent = null;
+    protected ?array $cachedBody = null;
+    protected ?array $cachedRawBody = null;
+    protected ?array $cachedQuery = null;
     /**
      * The validated API key record (set by ApiKeyMiddleware)
      */
@@ -166,16 +169,30 @@ class Request
      */
     public function isAjax(): bool
     {
-        return (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
+        return $this->isApi()
+            || (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
             || str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
             || str_contains($_SERVER['CONTENT_TYPE'] ?? '', 'application/json');
     }
 
     /**
-     * Retrieve and sanitize request input parameters
+     * Determine if this is an API request (/api or /api/*).
+     */
+    public function isApi(): bool
+    {
+        $path = $this->getPath();
+        return $path === '/api' || str_starts_with($path, '/api/');
+    }
+
+    /**
+     * Retrieve and sanitize request input parameters (cached per Request instance)
      */
     public function getBody(): array
     {
+        if ($this->cachedBody !== null) {
+            return $this->cachedBody;
+        }
+
         $body = [];
         $actualMethod = strtolower($_SERVER['REQUEST_METHOD'] ?? 'get');
 
@@ -187,14 +204,10 @@ class Request
 
         if ($actualMethod === 'post') {
             // POST carries body for POST, PUT, PATCH, DELETE (via method spoofing)
-            $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
+            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = $this->getRawRequestContent();
-                $decoded = json_decode($rawJson, true);
-                if (is_array($decoded)) {
-                    foreach ($decoded as $key => $value) {
-                        $body[$key] = $this->sanitize($value);
-                    }
+                foreach ($this->decodeJsonBody() as $key => $value) {
+                    $body[$key] = $this->sanitize($value);
                 }
             } else {
                 foreach ($_POST as $key => $value) {
@@ -206,14 +219,10 @@ class Request
 
         // Native PUT/PATCH/DELETE (non-spoofed, e.g. from API clients)
         if (in_array($actualMethod, ['put', 'patch', 'delete'], true)) {
-            $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
+            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = $this->getRawRequestContent();
-                $decoded = json_decode($rawJson, true);
-                if (is_array($decoded)) {
-                    foreach ($decoded as $key => $value) {
-                        $body[$key] = $this->sanitize($value);
-                    }
+                foreach ($this->decodeJsonBody() as $key => $value) {
+                    $body[$key] = $this->sanitize($value);
                 }
             } else {
                 // Parse form-encoded body from php://input for PUT/PATCH/DELETE
@@ -225,14 +234,18 @@ class Request
             }
         }
 
-        return $body;
+        return $this->cachedBody = $body;
     }
 
     /**
-     * Retrieve raw, unsanitized request input parameters
+     * Retrieve raw, unsanitized request input parameters (cached per Request instance)
      */
     public function getRawBody(): array
     {
+        if ($this->cachedRawBody !== null) {
+            return $this->cachedRawBody;
+        }
+
         $body = [];
         $actualMethod = strtolower($_SERVER['REQUEST_METHOD'] ?? 'get');
 
@@ -243,14 +256,10 @@ class Request
         }
 
         if ($actualMethod === 'post') {
-            $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
+            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = $this->getRawRequestContent();
-                $decoded = json_decode($rawJson, true);
-                if (is_array($decoded)) {
-                    foreach ($decoded as $key => $value) {
-                        $body[$key] = $value;
-                    }
+                foreach ($this->decodeJsonBody() as $key => $value) {
+                    $body[$key] = $value;
                 }
             } else {
                 foreach ($_POST as $key => $value) {
@@ -261,14 +270,10 @@ class Request
         }
 
         if (in_array($actualMethod, ['put', 'patch', 'delete'], true)) {
-            $contentType = $_SERVER["CONTENT_TYPE"] ?? '';
+            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
             if (str_contains($contentType, 'application/json')) {
-                $rawJson = $this->getRawRequestContent();
-                $decoded = json_decode($rawJson, true);
-                if (is_array($decoded)) {
-                    foreach ($decoded as $key => $value) {
-                        $body[$key] = $value;
-                    }
+                foreach ($this->decodeJsonBody() as $key => $value) {
+                    $body[$key] = $value;
                 }
             } else {
                 parse_str($this->getRawRequestContent(), $parsed);
@@ -279,7 +284,56 @@ class Request
             }
         }
 
-        return $body;
+        return $this->cachedRawBody = $body;
+    }
+
+    /**
+     * Decode the JSON request body, throwing a 400 exception on malformed JSON.
+     */
+    protected function decodeJsonBody(): array
+    {
+        $raw = trim($this->getRawRequestContent());
+        if ($raw === '') {
+            return [];
+        }
+
+        try {
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new \Exception('Malformed JSON request body.', 400, $e);
+        }
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * Get sanitized query string parameters ($_GET), independent of the HTTP method.
+     */
+    public function query(?string $key = null, mixed $default = null): mixed
+    {
+        if ($this->cachedQuery === null) {
+            $query = [];
+            foreach ($_GET as $k => $v) {
+                $query[$k] = $this->sanitize($v);
+            }
+            $this->cachedQuery = $query;
+        }
+
+        if ($key === null) {
+            return $this->cachedQuery;
+        }
+
+        return array_key_exists($key, $this->cachedQuery) ? $this->cachedQuery[$key] : $default;
+    }
+
+    /**
+     * Clear cached parsed input (used in tests when globals are mutated).
+     */
+    public function resetInputCache(): void
+    {
+        $this->cachedBody = null;
+        $this->cachedRawBody = null;
+        $this->cachedQuery = null;
     }
 
     /**
@@ -583,6 +637,13 @@ class Request
      */
     private function sanitize(mixed $value): mixed
     {
+        if (isset(Application::$app)) {
+            $config = Application::$app->config['security']['input_sanitization'] ?? [];
+            if (($config['enabled'] ?? true) === false) {
+                return $value;
+            }
+        }
+
         return XssSanitizer::clean($value);
     }
 }

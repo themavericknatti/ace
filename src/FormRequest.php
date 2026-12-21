@@ -135,7 +135,13 @@ abstract class FormRequest implements ArrayAccess
     {
         $response = Application::$app->response;
         if ($this->request->isAjax()) {
-            $response->json(['message' => 'This action is unauthorized.'], 403);
+            $response->json([
+                'success' => false,
+                'status'  => 'error',
+                'message' => 'This action is unauthorized.',
+                'code'    => 403,
+            ], 403);
+            return;
         } else {
             $response->setStatusCode(403);
             if (Application::$app->view) {
@@ -162,9 +168,13 @@ abstract class FormRequest implements ArrayAccess
 
         if ($this->request->isAjax()) {
             $response->json([
+                'success' => false,
+                'status'  => 'error',
                 'message' => 'The given data was invalid.',
                 'errors'  => $errors,
+                'code'    => 422,
             ], 422);
+            return;
         }
 
         // Web Request: flash errors and old input, then redirect back

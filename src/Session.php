@@ -12,9 +12,11 @@ class Session
      */
     protected const CSRF_TOKEN_LIFETIME = 7200;
 
-    public function __construct()
+    protected bool $sessionStarted = false;
+
+    public function __construct(bool $startSession = true)
     {
-        if (php_sapi_name() !== 'cli') {
+        if (php_sapi_name() !== 'cli' && $startSession) {
             // Harden session cookie settings BEFORE session_start()
             if (session_status() === PHP_SESSION_NONE) {
                 // Set secure session cookie parameters
@@ -31,14 +33,13 @@ class Session
                 session_name('ACE_SESSION');
 
                 session_start();
+                $this->sessionStarted = true;
 
                 // Regenerate session ID periodically to prevent session fixation
                 $this->preventSessionFixation();
             }
-        } else {
-            if (!isset($_SESSION)) {
-                $_SESSION = [];
-            }
+        } elseif (!isset($_SESSION)) {
+            $_SESSION = [];
         }
 
         // Retrieve flash messages and mark them to be removed
@@ -47,6 +48,24 @@ class Session
             $flashMessage['remove'] = true;
         }
         $_SESSION[self::FLASH_KEY] = $flashMessages;
+    }
+
+    /**
+     * Whether a real PHP session was started for this request.
+     */
+    public function isStarted(): bool
+    {
+        return $this->sessionStarted;
+    }
+
+    /**
+     * Regenerate the session ID (call after privilege changes such as login).
+     */
+    public function regenerateId(): void
+    {
+        if ($this->sessionStarted && session_status() === PHP_SESSION_ACTIVE) {
+            session_regenerate_id(true);
+        }
     }
 
     /**
@@ -195,20 +214,21 @@ class Session
     {
         $_SESSION = [];
 
-        if (ini_get('session.use_cookies')) {
+        if (ini_get('session.use_cookies') && session_status() === PHP_SESSION_ACTIVE) {
             $params = session_get_cookie_params();
-            setcookie(
-                session_name(),
-                '',
-                time() - 42000,
-                $params['path'],
-                $params['domain'],
-                $params['secure'],
-                $params['httponly']
-            );
+            setcookie(session_name(), '', [
+                'expires' => time() - 42000,
+                'path' => $params['path'] ?? '/',
+                'domain' => $params['domain'] ?? '',
+                'secure' => (bool) ($params['secure'] ?? false),
+                'httponly' => (bool) ($params['httponly'] ?? true),
+                'samesite' => $params['samesite'] ?? 'Lax',
+            ]);
         }
 
-        session_destroy();
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_destroy();
+        }
     }
 
     /**
@@ -216,9 +236,20 @@ class Session
      */
     protected function isHttps(): bool
     {
-        return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-            || ($_SERVER['SERVER_PORT'] ?? 0) == 443
-            || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
+        if ((!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || ($_SERVER['SERVER_PORT'] ?? 0) == 443) {
+            return true;
+        }
+
+        // Only trust proxy headers from configured trusted proxies.
+        $remote = $_SERVER['REMOTE_ADDR'] ?? '';
+        $trusted = array_values(array_filter(array_map('trim', explode(',', $_ENV['TRUSTED_PROXIES'] ?? '127.0.0.1,::1'))));
+        if (in_array($remote, $trusted, true)
+            && strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https') {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -226,6 +257,12 @@ class Session
      */
     public function __destruct()
     {
+        if (!isset($_SESSION) || !$this->sessionStarted) {
+            // For stateless/API and CLI requests there is no persistent session.
+            if (php_sapi_name() !== 'cli') {
+                return;
+            }
+        }
         if (!isset($_SESSION)) return;
 
         $flashMessages = $_SESSION[self::FLASH_KEY] ?? [];
