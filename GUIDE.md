@@ -740,6 +740,10 @@ Ace requires **no Node.js, npm, or build step** for frontend styling:
 - **Tailwind CSS**: Use `@tailwind` or `@extends('layouts/tailwind')`. Works instantly via the official Tailwind Play CDN.
 - **Bootstrap 5**: Use `@bootstrap` or `@extends('layouts/bootstrap')`. Works instantly via the official Bootstrap 5 CDN.
 - **Auto-Configured**: Set `CSS_FRAMEWORK=tailwind` or `CSS_FRAMEWORK=bootstrap` in `.env`.
+  - `tailwind` / `tailwindcss` → renders `<script src="https://cdn.tailwindcss.com"></script>`.
+  - `bootstrap` / `bootstrap5` → renders the Bootstrap 5 CSS `<link>` and JS bundle `<script>`.
+  - `none` (or any unknown/empty value) → renders nothing; no framework CSS or JS tags are output.
+- **CSP Ready**: The default `SecurityHeadersMiddleware` policy allows `https://cdn.tailwindcss.com` in `script-src` and the Bootstrap CDNs (`cdn.jsdelivr.net`, `maxcdn.bootstrapcdn.com`), so `@css`/`@tailwind`/`@bootstrap` work without extra CSP config. Set `CSP_POLICY` or `config/security.php` → `csp.policy` to override.
 - **Automatic Pagination Sync**: When `@tailwind` or `@bootstrap` is used, `@paginate` automatically switches to match that framework's design!
 - **Generate Layouts**: `php ace make:layout admin --framework=tailwind`
 
