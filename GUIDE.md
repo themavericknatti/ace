@@ -217,6 +217,8 @@ $router->get('/posts/{slug}', [PostController::class, 'show'])
 - Static routes use a direct hash lookup; dynamic routes are indexed by literal prefix before regex matching, keeping dispatch fast as route count grows.
 - Inline constraints (`{id:\d+}`) and `->where('param', 'regex')` restrict parameter matching; optional parameters (`{slug?}`) are also supported with constraints.
 - `HEAD` requests automatically fall back to the matching `GET` route when no explicit `HEAD` route exists.
+- Register an explicit `HEAD` route with `$router->head('/health', $callback)` (takes precedence over the GET fallback).
+- `php ace route:list` lists all registered routes; GET routes display `GET|HEAD` when using the implicit HEAD fallback. Filter with `--method=HEAD`, `--path=/api`, or output JSON with `--json`.
 - Method mismatches return `405` with an `Allow` header; unmatched paths return `404`.
 
 **URL Generation in Views:**
@@ -996,6 +998,7 @@ php ace migrate:status       # Show migration status
 |---------|-------------|
 | `php ace serve` | Start development server |
 | `php ace test` | Run PHPUnit test suite |
+| `php ace route:list [--method=X] [--path=X] [--json]` | List registered routes (GET routes include implicit HEAD) |
 | `php ace make:controller <Name>` | Generate Controller |
 | `php ace make:model <Name>` | Generate Model |
 | `php ace make:service <Name>` | Generate Service |
@@ -1334,7 +1337,7 @@ Configure allowed origins for local development and production frontends in `.en
 ```env
 # Allow local React, Next.js, and Nuxt development ports:
 CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,http://localhost:8080
-CORS_ALLOWED_METHODS=GET,POST,PUT,PATCH,DELETE,OPTIONS
+CORS_ALLOWED_METHODS=GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS
 CORS_ALLOWED_HEADERS=Content-Type,Authorization,X-Api-Key,X-Requested-With,Accept
 CORS_MAX_AGE=86400
 CORS_ALLOW_CREDENTIALS=false

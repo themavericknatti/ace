@@ -41,6 +41,21 @@ class Router
     }
 
     /**
+     * Register an explicit HEAD route.
+     *
+     * When no explicit HEAD route is registered, HEAD requests fall back to
+     * the matching GET route automatically.
+     */
+    public function head(string $path, $callback): Route
+    {
+        $path = $this->prefixPath($path);
+        $this->registerRoute('head', $path, $callback);
+        $mw = $this->getGroupMiddlewares();
+        if (!empty($mw)) $this->routeMiddlewares["head:$path"] = $mw;
+        return new Route($this, 'head', $path, $callback);
+    }
+
+    /**
      * Register POST route
      */
     public function post(string $path, $callback): Route
@@ -311,6 +326,125 @@ class Router
     public function getPathByName(string $name): ?string
     {
         return $this->namedRoutes[$name] ?? null;
+    }
+
+    /**
+     * Return a normalized list of all registered routes in registration order.
+     *
+     * GET routes include the implicit HEAD fallback in `methods` unless an
+     * explicit HEAD route is registered for the same path.
+     *
+     * @return array<int, array{
+     *     method: string,
+     *     methods: string[],
+     *     path: string,
+     *     name: ?string,
+     *     action: string,
+     *     middleware: string[],
+     *     public: bool
+     * }>
+     */
+    public function getRoutes(): array
+    {
+        $routes = [];
+
+        $explicitHeadPaths = [];
+        foreach (array_keys($this->routes['head'] ?? []) as $headPath) {
+            $explicitHeadPaths[(string) $headPath] = true;
+        }
+
+        $namesByPath = [];
+        foreach ($this->namedRoutes as $name => $path) {
+            $namesByPath[(string) $path][] = (string) $name;
+        }
+
+        foreach ($this->routes as $method => $methodRoutes) {
+            $methodLower = strtolower((string) $method);
+            $upperMethod = strtoupper($methodLower);
+
+            foreach ($methodRoutes as $path => $callback) {
+                $path = (string) $path;
+                $methods = [$upperMethod];
+
+                if ($methodLower === 'get' && !isset($explicitHeadPaths[$path])) {
+                    $methods[] = 'HEAD';
+                }
+
+                $key = $methodLower . ':' . $path;
+                $routes[] = [
+                    'method' => $upperMethod,
+                    'methods' => $methods,
+                    'path' => $path,
+                    'name' => $namesByPath[$path][0] ?? $this->autoRouteNameForPath($path),
+                    'action' => $this->describeRouteAction($callback),
+                    'middleware' => $this->describeRouteMiddlewares($this->routeMiddlewares[$key] ?? []),
+                    'public' => isset($this->publicRoutes[$key]),
+                ];
+            }
+        }
+
+        return $routes;
+    }
+
+    protected function autoRouteNameForPath(string $path): ?string
+    {
+        foreach ($this->getAutoNamedRoutes() as $name => $candidatePath) {
+            if ($candidatePath === $path) {
+                return (string) $name;
+            }
+        }
+
+        return null;
+    }
+
+    protected function describeRouteAction(mixed $callback): string
+    {
+        if ($callback instanceof \Closure) {
+            return 'Closure';
+        }
+
+        if (is_string($callback)) {
+            return $callback;
+        }
+
+        if (is_array($callback) && count($callback) === 2) {
+            $target = is_object($callback[0] ?? null) ? get_class($callback[0]) : (string) ($callback[0] ?? '');
+            return $target . '@' . (string) ($callback[1] ?? '');
+        }
+
+        if (is_object($callback)) {
+            return method_exists($callback, '__invoke')
+                ? get_class($callback) . '@__invoke'
+                : get_class($callback);
+        }
+
+        return get_debug_type($callback);
+    }
+
+    /**
+     * @param array<int, mixed> $middlewares
+     * @return string[]
+     */
+    protected function describeRouteMiddlewares(array $middlewares): array
+    {
+        $described = [];
+
+        foreach ($middlewares as $middleware) {
+            if (is_string($middleware)) {
+                $described[] = $middleware;
+            } elseif ($middleware instanceof \Closure) {
+                $described[] = 'Closure';
+            } elseif (is_object($middleware)) {
+                $described[] = get_class($middleware);
+            } elseif (is_array($middleware) && count($middleware) === 2) {
+                $target = is_object($middleware[0] ?? null) ? get_class($middleware[0]) : (string) ($middleware[0] ?? '');
+                $described[] = $target . '@' . (string) ($middleware[1] ?? '');
+            } else {
+                $described[] = get_debug_type($middleware);
+            }
+        }
+
+        return $described;
     }
 
     public function resolveRouteName(string $name): ?string

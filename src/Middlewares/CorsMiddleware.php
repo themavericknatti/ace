@@ -13,7 +13,7 @@ use Ace\Middleware;
  *
  * Configuration via config/cors.php or .env:
  *   CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
- *   CORS_ALLOWED_METHODS=GET,POST,PUT,PATCH,DELETE,OPTIONS
+ *   CORS_ALLOWED_METHODS=GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS
  *   CORS_ALLOWED_HEADERS=Content-Type,Authorization,X-Api-Key,X-Requested-With
  *   CORS_MAX_AGE=86400
  *   CORS_ALLOW_CREDENTIALS=false
@@ -84,7 +84,7 @@ class CorsMiddleware extends Middleware
 
         // Fallback to .env variables or sensible defaults
         $allowedOrigins = $_ENV['CORS_ALLOWED_ORIGINS'] ?? '*';
-        $allowedMethods = $_ENV['CORS_ALLOWED_METHODS'] ?? 'GET,POST,PUT,PATCH,DELETE,OPTIONS';
+        $allowedMethods = $_ENV['CORS_ALLOWED_METHODS'] ?? 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS';
         $allowedHeaders = $_ENV['CORS_ALLOWED_HEADERS'] ?? 'Content-Type,Authorization,X-Api-Key,X-Requested-With,Accept';
         $maxAge = (int)($_ENV['CORS_MAX_AGE'] ?? 86400);
         $credentials = in_array(strtolower($_ENV['CORS_ALLOW_CREDENTIALS'] ?? 'false'), ['true', '1', 'yes'], true);
