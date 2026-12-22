@@ -18,7 +18,7 @@
 - 🛡️ **Defensive Security & Validation**: Strict request validation via `FormRequest`, XSS sanitization, CSRF protection, and API key management.
 - 🔐 **Policies & Gate Authorization**: Auto-discovered model policies (`app/Policies`), `Gate::allows/authorize`, `@can` view directives, route middleware, and controller/FormRequest helpers.
 - 🧱 **Model-Driven Cross-Platform Schema**: Fluent `Blueprint` definitions compiling to MySQL/SQLite/PostgreSQL, live schema diff/check, safe sync, derived casts/validation, and `schema:check`/`schema:sync`/`schema:sql` CLI commands.
-- 🎨 **Multi-Template Presentation Layer**: Blade-like template engine with `@vite`, `@checked`, `@selected`, `@disabled`, layout inheritance, and view compilation caching.
+- 🎨 **Multi-Template Presentation Layer**: Blade-like engine with `@extends`/`@section`, components + `@props` + slots, `@push`/`@stack`/`@once`, `$loop` metadata, `@class`/`@style`/`@json`, `@vite`, `@checked`/`@selected`/`@disabled`, shared data/composers, versioned view cache, `view:lint`, and a VS Code highlighting/snippets extension.
 - 📦 **Background Job Queue**: File/Database-backed worker queues for asynchronous background task execution.
 - 💳 **Unified Payments Engine**: Driver-based payment gateway integration (Paystack, Stripe, Flutterwave).
 - 🔁 **API Idempotency Manager**: Mutation deduplication and duplicate-request protection for modern API backends.
@@ -60,7 +60,7 @@ Ace Core organizes framework responsibilities into decoupled, reusable modules u
 | **Storage & Disks** | `Ace\Storage`, `Ace\Storage\LocalStorageDriver` | Driver-based filesystem abstraction with public/local disks and URLs. |
 | **Database & ORM** | `Ace\Database`, `Ace\Model`, `Ace\QueryBuilder`, `Ace\Relations\*`, `Ace\Schema` | PDO abstraction, Soft Deletes, savepoint transactions, relationships, and cross-platform schema blueprints/checks. |
 | **Validation** | `Ace\Validator`, `Ace\FormRequest` | Strict input validation rules, custom error messages, and payload sanitization. |
-| **Presentation** | `Ace\View`, `Ace\ViewData`, `Ace\TemplateManager` | Template compilation, `@vite`, boolean form directives, components, and layouts. |
+| **Presentation** | `Ace\View`, `Ace\ViewData`, `Ace\ViewLoop`, `Ace\HtmlString`, `Ace\ViewLinter`, `Ace\TemplateManager`, `Ace\Ui\*` | Template compilation, layouts/components/stacks, `$loop`, safe escaping, linter, multi-template layer, and the interactive debug/error UI. |
 | **Queue & Worker** | `Ace\Queue`, `Ace\QueueWorker`, `Ace\Job` | Asynchronous task queues, worker daemon processing, and failure handling. |
 | **Payments** | `Ace\Payment`, `Ace\Payments\*` | Unified payment driver abstraction for multiple gateways. |
 | **Security & Firewall** | `Ace\Firewall`, `Ace\Middlewares\FirewallMiddleware`, `Ace\Guard`, `Ace\XssSanitizer` | Built-in WAF, CVE-2024-4577 / PHP2Shell armor, IP auto-banning, input & XSS sanitization. |
@@ -223,6 +223,38 @@ In your Blade templates (`views/**/*.php`):
     </form>
 </body>
 ```
+
+#### New: expressive views, stacks, components & linting
+
+```html
+@extends('layouts/main')
+
+@section('content')
+    @forelse($products as $product)
+        <article class="@class(['card', 'is-new' => $product->isNew()])">
+            <h2>{{ $product->name }}</h2>
+            <span>{{ $loop->iteration }} / {{ $loop->count }}</span>
+        </article>
+    @empty
+        <p>No products yet.</p>
+    @endforelse
+@endsection
+
+@push('scripts')
+    <script>window.catalog = @json($catalog);</script>
+@endpush
+```
+
+- `@props(['type' => 'info'])` declares component defaults; `$slot` and named `@slot('header')` work inside components.
+- `@once` prevents duplicate script inclusion when partials are rendered repeatedly.
+- `View::share('key', $value)` and `View::composer('layouts/*', ...)` inject shared data.
+- `{{ $value }}` escapes strings, arrays, enums, and `Stringable` objects safely; wrap trusted HTML in `Ace\HtmlString` or `html('...')`.
+- `php ace view:lint [path] [--json]` checks templates for unbalanced/duplicate directives.
+- **VS Code**: build and install the local extension for directive highlighting and snippets:
+  ```bash
+  python tools/vscode-ace-blade/build_vsix.py
+  code --install-extension tools/vscode-ace-blade/ace-blade-0.1.0.vsix
+  ```
 
 ---
 

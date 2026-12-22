@@ -1,0 +1,127 @@
+{
+  "@extends": {
+    "prefix": "@extends",
+    "body": "@extends('layouts/main')",
+    "description": "Extend a layout"
+  },
+  "@section": {
+    "prefix": "@section",
+    "body": "@section('${1:content}')\n    $0\n@endsection",
+    "description": "Define a view section"
+  },
+  "@yield": {
+    "prefix": "@yield",
+    "body": "@yield('${1:content}', '${2:}')",
+    "description": "Yield a section"
+  },
+  "@if": {
+    "prefix": "@if",
+    "body": "@if(${1:condition})\n    $0\n@endif",
+    "description": "If block"
+  },
+  "@ifelse": {
+    "prefix": "@ifelse",
+    "body": "@if(${1:condition})\n    $2\n@else\n    $0\n@endif",
+    "description": "If/else block"
+  },
+  "@unless": {
+    "prefix": "@unless",
+    "body": "@unless(${1:condition})\n    $0\n@endunless",
+    "description": "Unless block"
+  },
+  "@foreach": {
+    "prefix": "@foreach",
+    "body": "@foreach(${1:$items} as ${2:$item})\n    $0\n@endforeach",
+    "description": "Foreach loop (with $loop metadata)"
+  },
+  "@forelse": {
+    "prefix": "@forelse",
+    "body": "@forelse(${1:$items} as ${2:$item})\n    $3\n@empty\n    $0\n@endforelse",
+    "description": "Foreach with empty state"
+  },
+  "@switch": {
+    "prefix": "@switch",
+    "body": "@switch(${1:$value})\n    @case('${2:value}')\n        $3\n        @break\n    @default\n        $0\n@endswitch",
+    "description": "Switch block"
+  },
+  "@include": {
+    "prefix": "@include",
+    "body": "@include('${1:partials/card}', [${2}])",
+    "description": "Include a partial"
+  },
+  "@component": {
+    "prefix": "@component",
+    "body": "@component('${1:components/alert}', [${2}])\n    $0\n@endcomponent",
+    "description": "Render a component"
+  },
+  "@props": {
+    "prefix": "@props",
+    "body": "@props([\n    '${1:type}' => '${2:info}',\n])",
+    "description": "Declare component props with defaults"
+  },
+  "@slot": {
+    "prefix": "@slot",
+    "body": "@slot('${1:header}')\n    $0\n@endslot",
+    "description": "Named component slot"
+  },
+  "@push": {
+    "prefix": "@push",
+    "body": "@push('${1:scripts}')\n    $0\n@endpush",
+    "description": "Push content to a layout stack"
+  },
+  "@once": {
+    "prefix": "@once",
+    "body": "@once\n    $0\n@endonce",
+    "description": "Render content only once"
+  },
+  "@class": {
+    "prefix": "@class",
+    "body": "@class(['${1:base}', '${2:active}' => ${3:$condition}])",
+    "description": "Conditional CSS classes"
+  },
+  "@style": {
+    "prefix": "@style",
+    "body": "@style(['${1:color}' => ${2:$value}])",
+    "description": "Conditional inline styles"
+  },
+  "@json": {
+    "prefix": "@json",
+    "body": "@json(${1:$data})",
+    "description": "Safely JSON-encode data for scripts"
+  },
+  "@error": {
+    "prefix": "@error",
+    "body": "@error('${1:field}')\n    <p class=\"error\">{{ $message }}</p>\n@enderror",
+    "description": "Display a validation error"
+  },
+  "@can": {
+    "prefix": "@can",
+    "body": "@can('${1:update}', ${2:$model})\n    $0\n@endcan",
+    "description": "Authorization check"
+  },
+  "@csrf": {
+    "prefix": "@csrf",
+    "body": "@csrf",
+    "description": "CSRF hidden input"
+  },
+  "@method": {
+    "prefix": "@method",
+    "body": "@method('${1:PUT}')",
+    "description": "HTTP method spoofing input"
+  },
+  "@form": {
+    "prefix": "@form",
+    "body": "<form method=\"POST\" action=\"${1:@url(route('${2:home}'))}\">\n    @csrf\n    $0\n</form>",
+    "description": "POST form with CSRF"
+  },
+  "@php": {
+    "prefix": "@php",
+    "body": "@php\n    $0\n@endphp",
+    "description": "PHP block"
+  },
+  "@dd": {
+    "prefix": "@dd",
+    "body": "@dd(${1:$value})",
+    "description": "Dump and die (Ace debug UI)"
+  }
+}

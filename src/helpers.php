@@ -443,6 +443,33 @@ if (!function_exists('cannot')) {
     }
 }
 
+if (!function_exists('canany')) {
+    /**
+     * Determine if the current user can perform any of the given abilities.
+     *
+     * @param iterable<string> $abilities
+     */
+    function canany(iterable $abilities, mixed ...$arguments): bool
+    {
+        foreach ($abilities as $ability) {
+            if (can((string) $ability, ...$arguments)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+if (!function_exists('html')) {
+    /**
+     * Wrap trusted HTML so {{ $value }} renders it without escaping.
+     */
+    function html(mixed $value): \Ace\HtmlString
+    {
+        return new \Ace\HtmlString((string) $value);
+    }
+}
+
 if (!function_exists('user_first_name')) {
     /**
      * Get the first name of the currently authenticated user, or 'Profile' if guest or unnamed.
@@ -789,21 +816,44 @@ if (!function_exists('old')) {
      */
     function old(string $key, mixed $default = null): mixed
     {
-        // 1. Check session flashed old input
-        $session = Application::$app->session;
+        $lookup = static function (array $data, string $key): array {
+            if (array_key_exists($key, $data)) {
+                return [true, $data[$key]];
+            }
+            $current = $data;
+            foreach (explode('.', $key) as $segment) {
+                if (is_array($current) && array_key_exists($segment, $current)) {
+                    $current = $current[$segment];
+                } else {
+                    return [false, null];
+                }
+            }
+            return [true, $current];
+        };
+
+        // 1. Check session flashed old input (both _old_input and old bags)
+        $session = Application::$app->session ?? null;
         if ($session) {
-            $oldInput = $session->getFlash('_old_input');
-            if (is_array($oldInput) && isset($oldInput[$key])) {
-                return $oldInput[$key];
+            foreach (['_old_input', 'old'] as $flashKey) {
+                $oldInput = $session->getFlash($flashKey);
+                if (is_array($oldInput)) {
+                    [$found, $value] = $lookup($oldInput, $key);
+                    if ($found) {
+                        return $value;
+                    }
+                }
             }
         }
 
         // 2. Check current request body input (in case of direct render on validation failure)
-        $request = Application::$app->request;
+        $request = Application::$app->request ?? null;
         if ($request) {
             $body = $request->getBody();
-            if (is_array($body) && isset($body[$key])) {
-                return $body[$key];
+            if (is_array($body)) {
+                [$found, $value] = $lookup($body, $key);
+                if ($found) {
+                    return $value;
+                }
             }
         }
 

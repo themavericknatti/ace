@@ -34,13 +34,14 @@ class ViewData implements ArrayAccess, Countable, IteratorAggregate, JsonSeriali
             return $value;
         }
 
-        // Never wrap Throwable / Exception objects or resources
-        if ($value instanceof \Throwable) {
+        // Never wrap Throwable / Exception objects, HtmlString, or resources
+        if ($value instanceof \Throwable || $value instanceof HtmlString) {
             return $value;
         }
 
+        // Keep empty arrays as-is so @if($items) / empty($items) behave naturally.
         if (is_array($value)) {
-            return new static($value);
+            return $value === [] ? [] : new static($value);
         }
 
         if (is_object($value) && !($value instanceof ArrayAccess) && !($value instanceof Model)) {

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "scopeName": "ace.directives.injection",
+  "injectionSelector": "L:text.html.php -comment -string, L:text.html.ace-blade -comment -string",
+  "patterns": [
+    { "include": "#blade-comment" },
+    { "include": "#raw-echo" },
+    { "include": "#escaped-echo" },
+    { "include": "#directive-with-args" },
+    { "include": "#directive-plain" }
+  ],
+  "repository": {
+    "blade-comment": {
+      "name": "comment.block.ace",
+      "begin": "\\{\\{--",
+      "end": "--\\}\\}"
+    },
+    "raw-echo": {
+      "name": "meta.embedded.ace.raw",
+      "begin": "\\{!!",
+      "end": "!!\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.embedded.begin.ace" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.embedded.end.ace" }
+      },
+      "contentName": "source.php",
+      "patterns": [
+        { "include": "source.php" }
+      ]
+    },
+    "escaped-echo": {
+      "name": "meta.embedded.ace.echo",
+      "begin": "\\{\\{",
+      "end": "\\}\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.embedded.begin.ace" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.embedded.end.ace" }
+      },
+      "contentName": "source.php",
+      "patterns": [
+        { "include": "source.php" }
+      ]
+    },
+    "directive-with-args": {
+      "name": "meta.directive.ace",
+      "begin": "(@)(if|elseif|unless|isset|empty|can|cannot|canany|env|foreach|forelse|for|while|switch|case|extends|layout|section|yield|includeIf|includeWhen|includeUnless|include|each|component|slot|push|prepend|stack|props|class|style|json|checked|selected|disabled|readonly|required|method|vite|css|paginate|url|session|error|templateAsset|template|dd|dump)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.directive.ace" },
+        "2": { "name": "keyword.control.directive.ace" },
+        "3": { "name": "punctuation.section.arguments.begin.ace" }
+      },
+      "end": "(\\))",
+      "endCaptures": {
+        "1": { "name": "punctuation.section.arguments.end.ace" }
+      },
+      "contentName": "meta.embedded.arguments.ace",
+      "patterns": [
+        { "include": "source.php" }
+      ]
+    },
+    "directive-plain": {
+      "name": "keyword.control.directive.ace",
+      "match": "(@)(else|endif|endunless|endisset|endempty|endauth|endguest|endcan|endcannot|endcanany|endenv|endproduction|endforeach|endforelse|endfor|endwhile|endswitch|endsection|stop|show|append|overwrite|endcomponent|endslot|endpush|endprepend|endonce|enderror|endsession|endtemplate|auth|guest|production|csrf|toasts|tailwind|bootstrapCss|bootstrapJs|bootstrap|css|activeTemplate|dd|dump|once|break|continue|default)\\b",
+      "captures": {
+        "1": { "name": "punctuation.definition.directive.ace" }
+      }
+    }
+  }
+}

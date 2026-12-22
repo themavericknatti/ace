@@ -57,6 +57,16 @@ When asked to create a feature, generate ALL of these:
 - Use `@bootstrap` or `@extends('layouts/bootstrap')` for zero-npm Bootstrap 5
 - Use `@css` to load the framework configured in .env (CSS_FRAMEWORK=tailwind|bootstrap)
 - Use `old('field')` to repopulate form fields after validation failure
+- Use `@forelse($items as $item)`, `@unless`, `@switch/@case`, `@php`, `@isset`, `@empty` for richer control flow
+- Use `$loop` inside loops (`$loop->index`, `iteration`, `first`, `last`, `count`, `remaining`, `even`, `odd`, `parent`)
+- Use `@props([...])` in component views; `$slot` and named `@slot('name')` are available
+- Use `@push('scripts')` / `@endpush` and `@stack('scripts')` for layout asset stacks; wrap with `@once` when needed
+- Use `@class([...])` and `@style([...])` for conditional attributes
+- Use `@json($data)` for script-safe JSON; `{{ $var }}` escapes safely, use `{!! !!}` or `html('...')` for trusted HTML
+- Use `{{-- comment --}}` for template comments; `@verbatim ... @endverbatim` for raw output
+- Use `php ace view:lint` to check templates for unbalanced directives
+- VS Code: install `tools/vscode-ace-blade/ace-blade-0.1.0.vsix` for Ace directive highlighting and snippets
+
 
 ## Validation Syntax
 Rules use pipe-separated strings: `'required|email|max:255|unique:users,email'`

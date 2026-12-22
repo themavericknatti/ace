@@ -734,7 +734,77 @@ Views live in `views/` and use a **Blade-like template syntax** compiled to PHP.
 | `@endcomponent` | End component | |
 | `@slot('name')` | Named slot content | `@slot('footer')` |
 | `@endslot` | End slot | |
+| `@props([...])` | Component prop defaults | `@props(['type' => 'info'])` |
+| `@includeIf('view')` | Include when the view exists | |
+| `@includeWhen($cond, 'view', [...])` | Conditional include | |
+| `@includeUnless($cond, 'view', [...])` | Conditional include (negated) | |
+| `@each('view', $items, 'item', 'empty-view')` | Render each item | |
+| `@unless($cond)` / `@endunless` | Negated conditional | |
+| `@switch($v)` / `@case($x)` / `@default` / `@endswitch` | Switch blocks | |
+| `@for(...)` / `@endfor`, `@while(...)` / `@endwhile` | Raw loops | |
+| `@break`, `@continue` | Loop/switch control | |
+| `@forelse($items as $item)` ... `@empty` ... `@endforelse` | Loop with empty state | |
+| `@php` / `@endphp`, `@php($x = 1)` | Inline PHP block | |
+| `@json($data)` | Script-safe JSON output | |
+| `@class([...])` | Conditional CSS classes | `@class(['card', 'active' => $on])` |
+| `@style([...])` | Conditional inline styles | `@style(['color' => $color])` |
+| `@checked/@selected/@disabled/@readonly/@required(cond)` | Boolean HTML attributes | |
+| `@push('scripts')` / `@endpush` | Push content to a layout stack | |
+| `@prepend('styles')` / `@endprepend` | Prepend content to a layout stack | |
+| `@stack('scripts')` | Render a pushed stack | |
+| `@once` / `@endonce` | Render block only once per request | |
+| `@show`, `@stop`, `@append`, `@overwrite` | Section closing variants | |
+| `@can('ability', $model)` / `@canany([...])` | Authorization blocks | |
+| `@env('local')` / `@endenv`, `@production` / `@endproduction` | Environment blocks | |
+| `@dump($x)`, `@dd($x)` | Inline dump / dump-and-die | |
+| `{{-- comment --}}` | Removed at compile time | |
+| `@verbatim` / `@endverbatim` | Output raw without compiling | |
 | `@@` | Escape literal @ | Renders as `@` |
+
+> `{{ $value }}` escapes with `Ace\View::escape()` (handles arrays, enums, and `Stringable` safely).
+> Wrap trusted HTML in `Ace\HtmlString` (or the `html('...')` helper) to echo it via `{{ }}` without escaping.
+
+### Advanced View Engine
+
+- **`$loop` metadata** inside `@foreach` / `@forelse`: `$loop->index`, `iteration`, `count`, `remaining`, `first`, `last`, `even`, `odd`, `depth`, and `parent` (restored after nested loops).
+- **Push stacks & `@once`**: layouts can expose `@stack('styles')` and `@stack('scripts')`; partials can `@push('scripts')` safely once with `@once`.
+- **Components with defaults**: component views declare `@props(['type' => 'info'])`; named slots (`@slot('header')`) are available alongside `$slot`.
+- **Shared data & composers**:
+  ```php
+  View::share('siteName', 'Ace');
+  View::composer('layouts/*', fn(array $data, string $view) => ['currentYear' => date('Y')]);
+  ```
+- **Clean scope**: templates only see supplied view data and `$this`; internal renderer variables never leak into `@include` partials.
+- **Safer `@error`**: reads Model validation errors, an `$errors` variable, and the session flash error bag (dot notation supported, e.g. `@error('user.email')`). `old()` supports both `_old_input` and `old` flash bags plus dot notation.
+- **Nested renders**: calling `render()` inside a view (e.g. paginator partials) preserves the outer layout and section state.
+- **Compiled cache**: cache filenames include `View::COMPILER_VERSION`, resolved view paths and compiled paths are cached per request, and `php ace view:clear` stays available.
+- **Directory-independent directives**: raw PHP blocks (`<?php ... ?>`), `@verbatim`, and unknown at-rules (`@media`, `@keyframes`, `@click`) pass through untouched.
+
+### View Linting (`view:lint`)
+
+Check templates for unbalanced or misplaced directives before runtime:
+
+```bash
+php ace view:lint               # check views/
+php ace view:lint views/admin   # check a folder or file
+php ace view:lint --json        # machine-readable output for CI
+```
+
+The linter catches unclosed `@if`/`@foreach`/`@section`/`@component`/`@push` blocks, stray closing directives, misplaced `@else`/`@case`/`@empty`, duplicate `@extends`, `@forelse` without `@empty`, and unclosed `@php`/`@verbatim`/comment blocks.
+
+### Editor Experience (VS Code)
+
+A lightweight extension lives in `tools/vscode-ace-blade/`:
+
+```bash
+python tools/vscode-ace-blade/build_vsix.py
+code --install-extension tools/vscode-ace-blade/ace-blade-0.1.0.vsix
+```
+
+- Colours Ace directives, `{{ }}` echoes, `{!! !!}` raw echoes, and `{{-- --}}` comments inside existing `views/**/*.php` files (injection grammar) while keeping PHP/HTML highlighting intact.
+- Adds a dedicated `ace-blade` language for `.ace` and `.ace.php` files.
+- Ships snippets for sections, loops, components, props, slots, stacks, conditional attributes, validation errors, authorization, forms, and `@dd`.
+- Provides indentation rules between opening/closing block directives.
 
 ### Zero-NPM Custom CSS Frameworks (Tailwind & Bootstrap)
 
@@ -1022,6 +1092,7 @@ php ace migrate:status       # Show migration status
 | `php ace migrate:status` | Show migration status |
 | `php ace db:seed` | Run database seeders |
 | `php ace view:clear` | Clear compiled view cache |
+| `php ace view:lint [path] [--json]` | Lint view templates for unbalanced directives |
 | `php ace config:cache` | Cache resolved configuration for production |
 | `php ace config:clear` | Remove cached configuration |
 | `php ace cache:clear` | Flush application cache entries |

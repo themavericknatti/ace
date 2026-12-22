@@ -1,0 +1,75 @@
+{
+  "name": "ace-blade",
+  "displayName": "Ace Blade — Views",
+  "description": "Colourful syntax highlighting, snippets, and directive support for Ace PHP MVC view templates.",
+  "version": "0.1.0",
+  "publisher": "acex",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/themavericknatti/ace"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "keywords": [
+    "ace",
+    "php",
+    "mvc",
+    "blade",
+    "template",
+    "view",
+    "snippets",
+    "syntax"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "ace-blade",
+        "aliases": [
+          "Ace Blade",
+          "ace-blade"
+        ],
+        "extensions": [
+          ".ace",
+          ".ace.php"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ace-blade",
+        "scopeName": "text.html.ace-blade",
+        "path": "./syntaxes/ace-blade.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.php": "php",
+          "text.html.basic": "html"
+        }
+      },
+      {
+        "scopeName": "ace.directives.injection",
+        "path": "./syntaxes/ace-injection.tmLanguage.json",
+        "injectTo": [
+          "text.html.php",
+          "text.html.ace-blade"
+        ],
+        "injectionSelector": "L:text.html.php -comment -string, L:text.html.ace-blade -comment -string"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "ace-blade",
+        "path": "./snippets/ace.json"
+      },
+      {
+        "language": "php",
+        "path": "./snippets/ace.json"
+      }
+    ]
+  }
+}
