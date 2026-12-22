@@ -3,6 +3,8 @@
 namespace Ace;
 
 use Ace\Exceptions\ModelNotFoundException;
+use Ace\Schema\Blueprint;
+use Ace\Schema\SchemaDiff;
 
 #[\AllowDynamicProperties]
 abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializable
@@ -107,6 +109,9 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
      * Attribute type casts, e.g. ['id' => 'int', 'is_active' => 'bool', 'meta' => 'json'].
      */
     protected array $casts = [];
+
+    /** @var array<string, Blueprint|false> cached model schema blueprints */
+    protected static array $schemaBlueprintCache = [];
 
     /**
      * Execute a callback within a database transaction.
@@ -265,6 +270,22 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
         return isset($this->relationCache[$name]) || isset($this->attributes[$name]) || method_exists($this, $name);
     }
 
+    /**
+     * Get a cached relation value if it was eager-loaded, otherwise the default.
+     */
+    public function getRelation(string $name, mixed $default = null): mixed
+    {
+        return array_key_exists($name, $this->relationCache) ? $this->relationCache[$name] : $default;
+    }
+
+    /**
+     * Whether a relation has been loaded into this model instance.
+     */
+    public function relationLoaded(string $name): bool
+    {
+        return array_key_exists($name, $this->relationCache);
+    }
+
     public function __unset(string $name): void
     {
         unset($this->attributes[$name]);
@@ -408,9 +429,16 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     {
         $this->errors = [];
 
-        foreach ($this->rules() as $attribute => $rules) {
+        // Schema-derived rules are merged with explicit model rules
+        // (explicit rules per attribute take precedence).
+        $allRules = $this->schemaRules();
+        foreach ($this->rules() as $attribute => $ruleSet) {
+            $allRules[$attribute] = $ruleSet;
+        }
+
+        foreach ($allRules as $attribute => $rules) {
             $value = $this->{$attribute} ?? null;
-            
+
             if (is_string($rules)) {
                 $rules = explode('|', $rules);
             }
@@ -482,13 +510,15 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
                     $db = Application::$app->db;
 
                     if ($db) {
-                        $sql = "SELECT * FROM `$tableName` WHERE `$uniqueAttr` = :$uniqueAttr";
+                        $driver = $db->getDriver();
+                        $qs = static fn(string $id): string => Database::quoteIdentifier(preg_replace('/[^A-Za-z0-9_]/', '', $id), $driver);
+                        $sql = 'SELECT * FROM ' . $qs($tableName) . ' WHERE ' . $qs($uniqueAttr) . " = :{$uniqueAttr}";
                         $params = [":$uniqueAttr" => $value];
-                        
+
                         $pk = $this->primaryKey();
                         $pkValue = $this->{$pk} ?? null;
                         if (!empty($pkValue)) {
-                            $sql .= " AND `$pk` != :pk_val";
+                            $sql .= ' AND ' . $qs($pk) . ' != :pk_val';
                             $params[":pk_val"] = $pkValue;
                         }
 
@@ -506,7 +536,11 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
                     $db = Application::$app->db;
 
                     if ($db && $existsTable) {
-                        $stmt = $db->prepare("SELECT 1 FROM `$existsTable` WHERE `$existsColumn` = :val LIMIT 1");
+                        $driver = $db->getDriver();
+                        $qs = static fn(string $id): string => Database::quoteIdentifier(preg_replace('/[^A-Za-z0-9_]/', '', $id), $driver);
+                        $stmt = $db->prepare(
+                            'SELECT 1 FROM ' . $qs($existsTable) . ' WHERE ' . $qs($existsColumn) . ' = :val LIMIT 1'
+                        );
                         $stmt->execute([':val' => $value]);
                         if (!$stmt->fetch()) {
                             $this->addErrorForRule($attribute, self::RULE_EXISTS, [
@@ -678,8 +712,11 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             return false;
         }
 
-        // Get table columns to filter attributes
+        // Get table columns to filter attributes (schema > declared > DB introspection)
         $columns = $this->attributes();
+        if (empty($columns)) {
+            $columns = static::schemaColumnNames();
+        }
         if (empty($columns)) {
             $columns = $db->getTableColumns($tableName);
         }
@@ -690,7 +727,10 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
         if (!$isInsert && !$this->exists) {
             // Only probe the database when a primary key was set manually on a
             // fresh model instance; hydrated models already know they exist.
-            $stmtExists = $db->prepare("SELECT COUNT(*) FROM `$tableName` WHERE `$primaryKey` = :pk_val");
+            $driver = $db->getDriver();
+            $qt = Database::quoteIdentifier($tableName, $driver);
+            $qpk = Database::quoteIdentifier($primaryKey, $driver);
+            $stmtExists = $db->prepare("SELECT COUNT(*) FROM {$qt} WHERE {$qpk} = :pk_val");
             $stmtExists->execute([':pk_val' => $pkValue]);
             if ((int)$stmtExists->fetchColumn() === 0) {
                 $isInsert = true;
@@ -725,14 +765,17 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             $saveData = Guard::sanitizeAttributes($saveData, $this->rawFields);
         }
 
+        $driver = $db->getDriver();
+        $qt = Database::quoteIdentifier($tableName, $driver);
+
         if ($isInsert) {
             // INSERT record
             $fields = array_keys($saveData);
             $placeholders = array_map(fn($f) => ":$f", $fields);
-            
-            $sql = "INSERT INTO `$tableName` (" . 
-                implode(',', array_map(fn($f) => "`$f`", $fields)) . 
-                ") VALUES (" . 
+
+            $sql = "INSERT INTO {$qt} (" .
+                implode(',', array_map(fn($f) => Database::quoteIdentifier($f, $driver), $fields)) .
+                ") VALUES (" .
                 implode(',', $placeholders) . ")";
 
             $statement = $db->prepare($sql);
@@ -755,11 +798,11 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
                 return true;
             }
             $fields = array_keys($saveData);
-            $setStatements = array_map(fn($f) => "`$f` = :$f", $fields);
-            
-            $sql = "UPDATE `$tableName` SET " . 
-                implode(',', $setStatements) . 
-                " WHERE `$primaryKey` = :pk_val";
+            $setStatements = array_map(fn($f) => Database::quoteIdentifier($f, $driver) . " = :$f", $fields);
+
+            $sql = "UPDATE {$qt} SET " .
+                implode(',', $setStatements) .
+                " WHERE " . Database::quoteIdentifier($primaryKey, $driver) . " = :pk_val";
 
             $statement = $db->prepare($sql);
             foreach ($saveData as $key => $value) {
@@ -890,7 +933,7 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     {
         $model = new static();
         $col = $column ?? $model->primaryKey();
-        $options = ['order_by' => "`$col` DESC"];
+        $options = ['order_by' => "{$col} DESC"];
         if ($limit !== null) {
             $options['limit'] = $limit;
         }
@@ -906,7 +949,7 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     {
         $model = new static();
         $col = $column ?? $model->primaryKey();
-        $options = ['order_by' => "`$col` ASC"];
+        $options = ['order_by' => "{$col} ASC"];
         if ($limit !== null) {
             $options['limit'] = $limit;
         }
@@ -1112,7 +1155,7 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
      */
     protected function castValue(string $name, mixed $value): mixed
     {
-        $cast = $this->casts[$name] ?? null;
+        $cast = $this->resolveCast($name);
         if ($cast === null || $value === null) {
             return $value;
         }
@@ -1138,7 +1181,7 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
      */
     protected function prepareCastForStorage(string $name, mixed $value): mixed
     {
-        $cast = strtolower((string) ($this->casts[$name] ?? ''));
+        $cast = strtolower((string) ($this->resolveCast($name) ?? ''));
         if (in_array($cast, ['array', 'json', 'object'], true) && (is_array($value) || is_object($value))) {
             return json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         }
@@ -1146,6 +1189,202 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             return $value ? 1 : 0;
         }
         return $value;
+    }
+
+    /**
+     * Resolve an attribute cast: explicit $casts wins, then schema-derived cast.
+     */
+    protected function resolveCast(string $name): ?string
+    {
+        if (isset($this->casts[$name])) {
+            return (string) $this->casts[$name];
+        }
+        $schemaCasts = static::schemaCasts();
+        return isset($schemaCasts[$name]) ? $schemaCasts[$name] : null;
+    }
+
+    // =========================================================================
+    // Schema Definition (optional) — single source of truth for table structure
+    // =========================================================================
+
+    /**
+     * Override in models to declare the table schema:
+     *
+     *   public static function defineSchema(Blueprint $table): void
+     *   {
+     *       $table->id();
+     *       $table->string('title', 200);
+     *       $table->boolean('published')->default(false);
+     *       $table->timestamps();
+     *   }
+     *
+     * The schema is used by `php ace schema:check`, `php ace schema:sync`,
+     * casts/validation derivation and `static::ensureSchema()`.
+     */
+    public static function defineSchema(Blueprint $table): void
+    {
+    }
+
+    public static function hasSchemaDefinition(): bool
+    {
+        if (!method_exists(static::class, 'defineSchema')) {
+            return false;
+        }
+        try {
+            $method = new \ReflectionMethod(static::class, 'defineSchema');
+            return $method->getDeclaringClass()->getName() !== self::class;
+        } catch (\ReflectionException) {
+            return false;
+        }
+    }
+
+    /**
+     * Build (and cache) the Blueprint declared by this model.
+     */
+    public static function schemaBlueprint(): ?Blueprint
+    {
+        if (!static::hasSchemaDefinition()) {
+            return null;
+        }
+
+        $class = static::class;
+        if (array_key_exists($class, static::$schemaBlueprintCache)) {
+            $cached = static::$schemaBlueprintCache[$class];
+            return $cached instanceof Blueprint ? $cached : null;
+        }
+
+        $blueprint = new Blueprint(static::tableName());
+        static::defineSchema($blueprint);
+        static::$schemaBlueprintCache[$class] = $blueprint;
+        return $blueprint;
+    }
+
+    /**
+     * @return string[]
+     */
+    public static function schemaColumnNames(): array
+    {
+        $blueprint = static::schemaBlueprint();
+        return $blueprint ? $blueprint->columnNames() : [];
+    }
+
+    /**
+     * Derive default casts from the model schema.
+     *
+     * @return array<string, string>
+     */
+    public static function schemaCasts(): array
+    {
+        $blueprint = static::schemaBlueprint();
+        if (!$blueprint) {
+            return [];
+        }
+
+        $casts = [];
+        foreach ($blueprint->columns as $column) {
+            if ($column->autoIncrement && $column->primary) {
+                $casts[$column->name] = 'int';
+                continue;
+            }
+            $casts[$column->name] = match ($column->kind()) {
+                'integer' => 'int',
+                'decimal', 'float' => 'float',
+                'boolean' => 'bool',
+                'json' => 'array',
+                'datetime', 'date' => 'datetime',
+                default => 'string',
+            };
+        }
+        return $casts;
+    }
+
+    /**
+     * Derive validation rules from the model schema.
+     * Explicit rules() entries override these per attribute.
+     *
+     * @return array<string, string>
+     */
+    public static function schemaRules(): array
+    {
+        $blueprint = static::schemaBlueprint();
+        if (!$blueprint) {
+            return [];
+        }
+
+        $table = $blueprint->table;
+        $pkColumns = $blueprint->primaryKeyColumns();
+
+        // Single-column unique indexes from schema
+        $uniqueColumns = [];
+        foreach ($blueprint->normalizedIndexes() as $index) {
+            if (($index['type'] ?? '') === 'unique' && count($index['columns']) === 1) {
+                $uniqueColumns[] = $index['columns'][0];
+            }
+        }
+        foreach ($blueprint->columns as $column) {
+            if ($column->unique && !in_array($column->name, $uniqueColumns, true)) {
+                $uniqueColumns[] = $column->name;
+            }
+        }
+
+        $rules = [];
+        foreach ($blueprint->columns as $column) {
+            if ($column->autoIncrement && $column->primary) {
+                continue;
+            }
+
+            $parts = [];
+            $kind = $column->kind();
+
+            $required = !$column->nullable && !$column->hasDefault && !in_array($column->name, $pkColumns, true);
+            if ($required) {
+                $parts[] = 'required';
+            } else {
+                $parts[] = 'nullable';
+            }
+
+            $parts[] = match ($kind) {
+                'integer' => 'integer',
+                'decimal', 'float' => 'numeric',
+                'boolean' => 'boolean',
+                'date', 'datetime' => 'date',
+                'string', 'text', 'uuid' => 'string',
+                default => 'string',
+            };
+
+            if ($kind === 'string' && $column->length !== null) {
+                $parts[] = 'max:' . $column->length;
+            }
+
+            if ($kind === 'enum' && !empty($column->enumValues)) {
+                $parts[] = 'in:' . implode(',', $column->enumValues);
+            }
+
+            if (in_array($column->name, $uniqueColumns, true)) {
+                $parts[] = "unique:{$table},{$column->name}";
+            }
+
+            $rules[$column->name] = implode('|', $parts);
+        }
+
+        return $rules;
+    }
+
+    /**
+     * Ensure the model's table matches its declared schema (creates missing
+     * table/columns/indexes). Requires defineSchema().
+     */
+    public static function ensureSchema(bool $dropExtra = false): array
+    {
+        return Schema::syncModel(static::class, $dropExtra);
+    }
+
+    /**
+     * Compare the live table against this model's declared schema.
+     */
+    public static function checkSchema(): SchemaDiff
+    {
+        return Schema::checkModel(static::class);
     }
 
     /**
@@ -1174,6 +1413,28 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     public function toJson(int $options = 0): string
     {
         return json_encode($this->toArray(), $options);
+    }
+
+    /**
+     * Determine whether the given user (or current user) can perform an ability on this model.
+     *
+     *   if ($post->can('update')) { ... }
+     *   if ($post->can('update', $otherUser)) { ... }
+     */
+    public function can(string $ability, ?Model $user = null): bool
+    {
+        if ($user === null && isset(Application::$app)) {
+            $user = Application::$app->user ?? null;
+        }
+        return Gate::allowsFor($user, $ability, $this);
+    }
+
+    /**
+     * Determine whether the given user (or current user) cannot perform an ability on this model.
+     */
+    public function cannot(string $ability, ?Model $user = null): bool
+    {
+        return !$this->can($ability, $user);
     }
 
     /**
@@ -1319,7 +1580,10 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             return false;
         }
 
-        $statement = $db->prepare("DELETE FROM `$tableName` WHERE `$primaryKey` = :pk");
+        $driver = $db->getDriver();
+        $qt = Database::quoteIdentifier($tableName, $driver);
+        $qpk = Database::quoteIdentifier($primaryKey, $driver);
+        $statement = $db->prepare("DELETE FROM {$qt} WHERE {$qpk} = :pk");
         $statement->bindValue(':pk', $pkValue);
         return $statement->execute();
     }

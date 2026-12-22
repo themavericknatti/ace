@@ -37,6 +37,8 @@
 24. [API Idempotency & Mutation Deduplication](#24-api-idempotency--mutation-deduplication)
 25. [Multi-Gateway Payments & Webhook Idempotency](#25-multi-gateway-payments--webhook-idempotency)
 26. [Enterprise Operations, Querying & Caching](#26-enterprise-operations-querying--caching)
+27. [Authorization: Policies & Gate](#27-authorization-policies--gate)
+28. [Schema & Model-Driven Databases](#28-schema--model-driven-databases)
 
 ---
 
@@ -78,6 +80,7 @@ project-root/
 │   ├── Services/               # Business logic layer
 │   ├── Repositories/           # Data access abstraction layer
 │   ├── Requests/               # FormRequest validation classes
+│   ├── Policies/               # Authorization policies (Gate / Policy)
 │   ├── Middlewares/            # Custom middleware classes
 │   ├── Actions/                # Single-purpose action classes
 │   ├── Events/                 # Event classes
@@ -161,11 +164,13 @@ project-root/
 |-------|----------|---------------|-------------|
 | **Route** | `routes/web.php` | Maps URL → Controller method | Logic, validation, queries |
 | **Middleware** | `app/Middlewares/` | Auth checks, CSRF, rate limiting | Business logic, rendering |
+| **Policy / Gate** | `app/Policies/` + `Ace\Gate` | Who can do what on a model (`update`, `delete`, ...) | Business logic, DB queries, rendering |
 | **Controller** | `app/Controllers/` | Orchestrates request → response | Direct DB queries, complex logic |
 | **FormRequest** | `app/Requests/` | Validates & authorizes input | Business logic, DB operations |
 | **Service** | `app/Services/` | Business logic, workflows, calculations | Direct DB queries, rendering |
 | **Repository** | `app/Repositories/` | Data access, queries, CRUD | Business logic, validation |
-| **Model** | `app/Models/` | Table mapping, relationships, rules | Business logic, rendering |
+| **Model** | `app/Models/` | Table mapping, relationships, rules, optional schema (`defineSchema`) | Business logic, rendering |
+| **Schema** | `src/Schema/` + `Ace\Schema` | Cross-platform table creation, introspection, diff/check, safe sync | Business logic, authorization |
 | **View** | `views/` | HTML rendering, template directives | Logic, DB queries, data mutation |
 
 ---
@@ -387,7 +392,8 @@ class StoreUserRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        // Check if user is admin, etc.
+        // Policy-driven authorization (see Section 27):
+        // return $this->can('create', \App\Models\User::class);
         return !Application::isGuest();
     }
 
@@ -463,6 +469,11 @@ Rules can be combined with pipes: `'required|email|max:255|unique:users,email'`
 ## 8. Models
 
 Models live in `app/Models/` and extend `Ace\Model`. Each model maps to a database table.
+
+Models can optionally declare their table schema with `defineSchema(Blueprint $table)`.
+The schema becomes the single source of truth for cross-platform table creation,
+casts, validation, and live database checks (`php ace schema:check` / `schema:sync`).
+See **Section 28** for the full Schema reference.
 
 **Generate:** `php ace make:model Product`
 
@@ -984,7 +995,11 @@ php ace migrate:status       # Show migration status
 | `php ace make:model <Name>` | Generate Model |
 | `php ace make:service <Name>` | Generate Service |
 | `php ace make:repository <Name>` | Generate Repository |
+| `php ace make:policy <Name>` | Generate Policy |
 | `php ace make:request <Name>` | Generate FormRequest |
+| `php ace schema:check [--model=X]` | Compare live database tables against model schemas |
+| `php ace schema:sync [--model=X] [--drop-extra]` | Create missing schema tables/columns/indexes (safe, non-destructive) |
+| `php ace schema:sql <Model> [--driver=mysql\|sqlite\|pgsql]` | Print CREATE SQL for a model schema |
 | `php ace make:apikey <Name>` | Generate secure API key for frontend (React/Next/Nuxt) |
 | `php ace apikey:list` | List all registered API keys |
 | `php ace apikey:revoke <prefix>` | Deactivate an API key by prefix |
@@ -1017,6 +1032,7 @@ php ace migrate:status       # Show migration status
 | **Service** | PascalCase + `Service` | `UserService`, `PaymentService` |
 | **Repository** | PascalCase + `Repository` | `UserRepository`, `OrderRepository` |
 | **FormRequest** | PascalCase + `Request` | `StoreUserRequest`, `UpdateProductRequest` |
+| **Policy** | PascalCase + `Policy` | `PostPolicy`, `UserPolicy` |
 | **Middleware** | PascalCase + `Middleware` | `AuthMiddleware`, `AdminMiddleware` |
 | **Migration** | snake_case description | `create_users_table`, `add_role_to_users` |
 | **Database Table** | snake_case, plural | `users`, `products`, `order_items` |
@@ -1539,7 +1555,25 @@ $user->roles()->where('name', 'admin')->first();
 // Many-to-Many pivot operations
 $user->roles()->attach($roleId);
 $user->roles()->detach($roleId);
-$user->roles()->sync([1, 2, 3]);
+$result = $user->roles()->sync([1, 2, 3]); // transaction-safe diff: attached/detached/updated
+$user->roles()->syncWithoutDetaching([4]);
+
+// Eager loading (nested paths + pivot relations)
+$users = User::query()->with(['posts.comments', 'profile', 'roles'])->get();
+
+// Relationship filters & counts
+$users = User::query()
+    ->whereHas('posts', fn($q) => $q->where('status', 'published'))
+    ->whereHas('roles', fn($q) => $q->where('name', 'Admin'))
+    ->whereDoesntHave('bannedRecords')
+    ->withCount([
+        'posts',
+        'posts as published_posts' => fn($q) => $q->where('status', 'published'),
+    ])
+    ->get();
+
+// Count-based relation filter
+$activeUsers = User::query()->whereHas('posts', null, '>=', 3)->get();
 ```
 
 ### Convention Defaults
@@ -1960,12 +1994,48 @@ Account::query()->where('id', 7)->decrement('credits', 5, ['updated_at' => date(
 
 // Explicit row locking (ignored automatically on SQLite)
 $account = Account::query()->where('id', 7)->lockForUpdate()->first();
+
+// Aliases, distinct, computed columns, subqueries, joins
+$posts = Post::query()
+    ->select('title as post_title', 'views')
+    ->addSelect('user_id')
+    ->distinct()
+    ->selectSub(
+        fn($q) => $q->from('comments')->selectRaw('COUNT(*)')->whereColumn('comments.post_id', '=', 'posts.id'),
+        'comments_count'
+    )
+    ->whereColumn('posts.user_id', '=', 'users.id')
+    ->joinSub($commentCounts, 'cc', 'cc.post_id', '=', 'posts.id')
+    ->get();
+
+// EXISTS / NOT EXISTS subqueries
+Post::query()
+    ->whereExists(fn($q) => $q->from('comments')->selectRaw('1')
+        ->whereColumn('comments.post_id', '=', 'posts.id')->where('approved', 1))
+    ->get();
+
+// Large datasets: stream or keyset-chunk instead of OFFSET paging
+foreach (Post::query()->cursor() as $post) { /* one model at a time */ }
+Post::query()->chunkById(500, function ($posts) { /* batch */ });
+foreach (Post::query()->lazy(1000) as $post) { /* chunked generator */ }
+
+// Full-table mutation protection (throws LogicException unless opted in)
+Order::query()->where('id', 42)->update(['status' => 'paid']);
+Order::query()->allowFullTableMutations()->update(['archived' => 1]);
 ```
 
 - `selectRaw()`, `groupByRaw()`, `havingRaw()` accept named bindings.
 - `lockForUpdate()` and `lockShared()` emit `FOR UPDATE` / `FOR SHARE` or
   `LOCK IN SHARE MODE` based on the active driver (`pgsql` vs MySQL/MariaDB).
-- Parameter binding now preserves integer, boolean, and null types.
+- Parameter binding preserves integer, boolean, and null types.
+- Identifier quoting is driver-aware (MySQL/SQLite backticks, PostgreSQL double quotes)
+  across the QueryBuilder, Model CRUD, and relationship pivot operations.
+- `update()`, `delete()`, `increment()`, and `decrement()` refuse to run without a
+  `WHERE` condition unless `allowFullTableMutations()` is explicitly called.
+- `whereColumn()`, `whereExists()`, `whereNotExists()`, `joinSub()`, `crossJoin()`,
+  `selectSub()`, `addSelect()`, `addSelectRaw()`, `distinct()`, `whereHas()`,
+  `whereDoesntHave()`, `withCount()`, `chunkById()`, `cursor()`, and `lazy()` are
+  available for enterprise querying.
 
 ### Application Cache
 
@@ -2051,3 +2121,484 @@ environment values.
 - Ship logs to a central collector (JSON format is ready for this).
 - Keep backups and test restores; use HTTPS and secure cookies.
 
+
+---
+
+## 27. Authorization: Policies & Gate
+
+Policies keep authorization rules in dedicated classes instead of scattering
+`if ($user->role === 'admin')` checks across Controllers, Services, or Views.
+They fit naturally beside the other layers:
+
+| Layer | Role in authorization |
+|-------|-----------------------|
+| **Model** (`app/Models/`) | The resource being acted on (`Post`, `Order`, ...) |
+| **Policy** (`app/Policies/`) | Answers "can this user do this to this model?" |
+| **Gate** (`Ace\Gate`) | Resolves abilities to policies and global callbacks |
+| **Controller** | Calls `$this->authorize(...)` / `$this->can(...)` early in the action |
+| **FormRequest** | Checks authorization inside `authorize()` with `$this->can(...)` |
+| **Middleware** (`CanMiddleware`) | Optional route-level guard for global or model abilities |
+| **View** | `@can` / `@cannot` / `can()` / `cannot()` / `$model->can()` |
+| **Service / Repository** | Stay focused on business logic and data access (no auth checks) |
+
+### 1. Create a Policy
+
+```bash
+php ace make:policy Post
+# Creates app/Policies/PostPolicy.php
+```
+
+Policies are auto-discovered by convention:
+
+```
+App\Models\Post  =>  App\Policies\PostPolicy
+```
+
+Override the mapping in `config/policies.php` (or `Gate::policy()`):
+
+```php
+// config/policies.php
+return [
+    'namespace' => 'App\\Policies',
+    'map' => [
+        \App\Models\Post::class => \App\Policies\PostPolicy::class,
+    ],
+];
+```
+
+```php
+<?php
+
+namespace App\Policies;
+
+use Ace\Model;
+use Ace\Policy;
+use App\Models\Post;
+
+class PostPolicy extends Policy
+{
+    // Optional: runs before every ability. Return true = allow all,
+    // false = deny all, null = continue to the specific ability method.
+    public function before(?Model $user, string $ability, mixed ...$arguments): ?bool
+    {
+        return $this->hasRole($user, 'super-admin') ? true : null;
+    }
+
+    public function viewAny(?Model $user): bool
+    {
+        return $user !== null;
+    }
+
+    public function view(?Model $user, Post $post): bool
+    {
+        return $this->allow(); // or return true;
+    }
+
+    public function create(?Model $user): bool
+    {
+        return $user !== null;
+    }
+
+    public function update(?Model $user, Post $post): bool
+    {
+        return $this->isOwner($user, $post) || $this->hasRole($user, 'editor');
+    }
+
+    public function delete(?Model $user, Post $post): bool
+    {
+        return $this->isOwner($user, $post) || $this->hasRole($user, 'admin');
+    }
+
+    public function restore(?Model $user, Post $post): bool
+    {
+        return $this->delete($user, $post);
+    }
+
+    public function forceDelete(?Model $user, Post $post): bool
+    {
+        return $this->hasRole($user, 'admin');
+    }
+}
+```
+
+Ability methods are plain `bool` methods. The first argument is always the
+actor (`$user`, nullable for guests). Data arguments follow:
+`Gate::allows('create', Post::class)` calls `create($user)` while
+`Gate::allows('update', $post)` calls `update($user, $post)`.
+Kebab/snake abilities are normalized: `'publish-post'` → `publishPost($user, $post)`.
+
+### 2. Policy Base Helpers
+
+| Helper | Purpose |
+|--------|---------|
+| `$this->allow()` / `$this->deny()` | Readable boolean returns |
+| `$this->isAuthenticated($user)` | `$user !== null` |
+| `$this->isOwner($user, $model, 'user_id')` | Compare user ID with an owner column |
+| `$this->owns($user, $model)` | Checks `user_id`, falls back to `author_id` |
+| `$this->hasRole($user, 'admin', 'editor')` | Uses `$user->hasRole()` or the `roles` attribute |
+| `$this->hasPermission($user, 'posts:publish')` | Uses `$user->hasPermission()` or `permissions` attribute |
+
+### 3. Gate API (Main Functions)
+
+| Method | Description |
+|--------|-------------|
+| `Gate::allows($ability, ...$args)` | `bool` for the current user |
+| `Gate::denies($ability, ...$args)` | Inverse of `allows()` |
+| `Gate::allowsFor($user, $ability, ...$args)` | `bool` for a specific user |
+| `Gate::any([$a, $b], ...$args)` / `none(...)` | Check multiple abilities |
+| `Gate::authorize($ability, ...$args)` | Throws `AuthorizationException` (HTTP 403) if denied |
+| `Gate::authorizeFor($user, $ability, ...$args)` | Authorize a specific user |
+| `Gate::define($ability, callable $callback)` | Global ability not tied to a model |
+| `Gate::policy($modelClass, $policyClass)` | Explicit model → policy mapping |
+| `Gate::policies(array $map)` | Register multiple mappings |
+| `Gate::getPolicyFor($modelOrClass)` | Resolve the policy instance |
+| `Gate::withUser($user, fn() => ...)` | Run a callback as a specific actor |
+| `Gate::user()` | Current actor (explicit `$app->user`) |
+| `Gate::reset()` | Clear registry (used by tests / app boot) |
+
+Global abilities (not tied to a model):
+
+```php
+Gate::define('manage-settings', fn($user) => $user && $user->is_admin == 1);
+
+if (Gate::allows('manage-settings')) {
+    // ...
+}
+```
+
+### 4. Using Policies in the Application
+
+**Controller** — authorize at the top of the action:
+
+```php
+public function update(Request $request, int $id): void
+{
+    $post = $this->postService->find($id);
+
+    $this->authorize('update', $post);   // 403 if denied (JSON 403 for API/AJAX)
+    // or $this->can('update', $post) for conditionals
+
+    $data = $this->validate(['title' => 'required|string|max:255']);
+    $this->postService->update($post, $data);
+}
+```
+
+Class-level abilities use the model class name:
+
+```php
+$this->authorize('create', Post::class);
+$this->authorize('viewAny', Post::class);
+```
+
+**FormRequest** — check authorization before validation:
+
+```php
+public function authorize(): bool
+{
+    return $this->can('update', Post::class); // or pass a model instance
+}
+```
+
+**Model** — quick instance checks:
+
+```php
+$post->can('update');           // uses current user
+$post->can('update', $user);    // uses a specific user
+$post->cannot('delete');
+```
+
+**Route middleware** — optional route-level guard:
+
+```php
+use Ace\Middlewares\CanMiddleware;
+
+// Global ability
+$router->get('/settings', [SettingsController::class, 'index'])
+    ->middleware(new CanMiddleware('manage-settings'));
+
+// Class-level ability
+$router->post('/posts', [PostController::class, 'store'])
+    ->middleware(new CanMiddleware('create', Post::class));
+
+// Model ability — resolves {id} (or {post}) via Post::query()->findOrFail(...)
+$router->put('/posts/{id}', [PostController::class, 'update'])
+    ->middleware(new CanMiddleware('update', Post::class, 'id'));
+```
+
+**Views** — Blade-like directives and helpers:
+
+```php
+@can('update', $post)
+    <a href="/posts/{{ $post->id }}/edit">Edit</a>
+@else
+    <span>Read only</span>
+@endcan
+
+@cannot('delete', $post)
+    <span>Protected</span>
+@endcannot
+
+@if(can('create', \App\Models\Post::class))
+    <a href="/posts/create">New Post</a>
+@endif
+```
+
+**API requests** — `Gate::authorize()` failures are returned as the standard JSON
+error envelope with HTTP 403 when the request is `/api/*` or expects JSON.
+API-key permissions remain a separate concern via `ApiPermissionMiddleware`
+(`$request->hasPermission('users:read')`).
+
+### 5. How a check is evaluated
+
+1. If a global ability is defined with `Gate::define()`, it runs first.
+2. The policy is resolved from the first argument:
+   - model instance → policy for that model class (parent classes are checked too)
+   - class string (`Post::class`) → policy for that class (argument is not passed to the method)
+3. If the policy defines `before()`, it runs next (true/false short-circuits; null continues).
+4. The matching ability method runs (`update`, `viewAny`, `publishPost`, ...).
+5. Any deny in `Gate::authorize()` throws `Ace\Exceptions\AuthorizationException` (code 403).
+
+### 6. Testing
+
+```php
+Gate::withUser($user, function () use ($post) {
+    $this->assertTrue(Gate::allows('update', $post));
+});
+
+Gate::allowsFor($user, 'update', $post); // no global state change
+```
+
+---
+
+## 28. Schema & Model-Driven Databases
+
+Ace's Schema layer lets you declare your database structure **once in PHP** and
+use it to create tables, inspect the live database, detect drift, and derive
+model casting/validation — consistently across **MySQL/MariaDB, SQLite and
+PostgreSQL**.
+
+### Why
+
+- **Cross-platform SQL**: the same `Blueprint` compiles to the correct SQL for
+  each driver (auto-increment PKs, booleans, JSON, enums, UUIDs, timestamps, FKs).
+- **Checks in the model**: `defineSchema()` gives models schema-derived casts
+  and validation rules automatically, and lets you verify the real table.
+- **Easy creation & sync**: `Schema::create()` in migrations or
+  `php ace schema:sync` to add missing tables/columns/indexes safely.
+- **Drift detection**: `php ace schema:check` tells you if the live database
+  differs from the declared schema (missing/extra columns, type/nullability/
+  default/index/foreign-key mismatches).
+
+### 1. Declaring a Schema on a Model
+
+```php
+<?php
+
+namespace App\Models;
+
+use Ace\Model;
+use Ace\Schema\Blueprint;
+
+class Post extends Model
+{
+    public static function tableName(): string { return 'posts'; }
+    public function primaryKey(): string { return 'id'; }
+    public function rules(): array { return []; }
+
+    public static function defineSchema(Blueprint $table): void
+    {
+        $table->id();                                  // PK auto-increment
+        $table->string('title', 200);
+        $table->string('slug', 100)->unique();
+        $table->text('body')->nullable();
+        $table->decimal('price', 10, 2)->default(0);
+        $table->boolean('published')->default(false);
+        $table->enum('status', ['draft', 'published'])->default('draft');
+        $table->json('meta')->nullable();
+        $table->timestamp('published_at')->nullable();
+        $table->foreignId('user_id')->constrained()->cascadeOnDelete();
+        $table->timestamps();                          // created_at + updated_at
+        $table->index(['status', 'published']);
+    }
+}
+```
+
+When a model declares `defineSchema()`:
+
+- **Casts** are derived automatically (`integer` → `int`, `decimal/float` → `float`,
+  `boolean` → `bool`, `json/jsonb` → `array`, dates → `datetime`, others → `string`).
+  Explicit `$casts` entries still win.
+- **Validation rules** are derived (required/nullable based on nullability + default,
+  string `max:length`, `integer`/`numeric`/`boolean`/`date`, `in:` for enums, and
+  `unique:table,column` for single-column unique indexes). Explicit `rules()` entries
+  override per attribute. Both are merged in `Model::validate()`.
+- **Column list for saves** comes from the schema (no `DESCRIBE` query needed).
+- `Post::ensureSchema()` creates/syncs the table.
+- `Post::checkSchema()` returns a `SchemaDiff`.
+
+### 2. Schema Blueprint API
+
+**Columns**
+
+| Method | Example | Notes |
+|--------|---------|-------|
+| `id()` | `$table->id()` | Big auto-increment primary key |
+| `increments()` / `bigIncrements()` | `$table->increments('id')` | Int / big int auto-increment PK |
+| `string($name, $length = 255)` | `$table->string('name', 120)` | `VARCHAR` |
+| `char($name, $length = 255)` | | `CHAR` |
+| `text()` / `mediumText()` / `longText()` | | Text types |
+| `integer()` / `bigInteger()` / `smallInteger()` / `tinyInteger()` | | Integer types |
+| `decimal($name, $p = 10, $s = 2)` | `$table->decimal('price', 10, 2)` | Precision/scale |
+| `float()` / `double()` | | Floating point |
+| `boolean($name)` | | Boolean |
+| `json()` / `jsonb()` | | JSON (`JSON` MySQL, `JSONB` PG, `TEXT` SQLite) |
+| `uuid($name = 'uuid')` | | `UUID` PG, `CHAR(36)` MySQL/SQLite |
+| `date()` / `dateTime()` / `timestamp()` / `time()` | | Date/time types |
+| `binary()` | | `BLOB` / `BYTEA` |
+| `enum($name, array $values)` | `$table->enum('status', ['a','b'])` | MySQL `ENUM`, others `VARCHAR` + `CHECK` |
+| `foreignId($name)` | `$table->foreignId('user_id')` | Unsigned big int for FKs |
+| `timestamps($nullable = true)` | `$table->timestamps()` | `created_at`, `updated_at` |
+| `softDeletes($name = 'deleted_at')` | | Nullable timestamp |
+| `rememberToken()` | | Nullable string(100) |
+
+**Column modifiers (chainable)**
+
+`->nullable()`, `->default($value)`, `->defaultRaw('CURRENT_TIMESTAMP')`,
+`->useCurrent()`, `->unique()`, `->index()`, `->primary()`, `->autoIncrement()`,
+`->unsigned()`, `->comment('...')`,
+`->constrained(?$table, $column = 'id')`,
+`->references($column)->on($table)`, `->onDelete('cascade')`, `->onUpdate(...)`,
+`->cascadeOnDelete()`, `->nullOnDelete()`.
+
+**Table-level indexes / keys**
+
+```php
+$table->primary(['a', 'b']);
+$table->unique('email');                // or $table->unique(['tenant_id', 'email'], 'custom_name')
+$table->index(['status', 'created_at']);
+$table->foreign('user_id')->references('id')->on('users')->onDelete('cascade');
+```
+
+### 3. Creating Tables in Migrations
+
+`Ace\Migration` provides `createTable()`, `dropTable()`, `syncTable()` and
+`schema()` helpers bound to the migration's PDO connection:
+
+```php
+<?php
+
+use Ace\Migration;
+use Ace\Schema\Blueprint;
+
+class m2026_12_22_000001_create_posts_table extends Migration
+{
+    public function up(): void
+    {
+        $this->createTable('posts', function (Blueprint $table) {
+            $table->id();
+            $table->string('title', 200);
+            $table->text('body')->nullable();
+            $table->foreignId('user_id')->constrained()->cascadeOnDelete();
+            $table->timestamps();
+            $table->index('title');
+        });
+    }
+
+    public function down(): void
+    {
+        $this->dropTable('posts');
+    }
+}
+```
+
+Existing raw-SQL migrations continue to work unchanged.
+
+### 4. Schema Facade
+
+```php
+use Ace\Schema;
+use Ace\Schema\Blueprint;
+
+// Create (executes SQL for the active driver)
+Schema::create('posts', function (Blueprint $table) {
+    $table->id();
+    $table->string('title');
+    $table->timestamps();
+});
+
+// Preview SQL without executing (for any driver)
+$mysqlSql  = Schema::toSql('posts', fn(Blueprint $t) => ..., 'mysql');
+$sqliteSql = Schema::toSql('posts', fn(Blueprint $t) => ..., 'sqlite');
+$pgsqlSql  = Schema::toSql('posts', fn(Blueprint $t) => ..., 'pgsql');
+
+// Model-driven SQL
+$sql = Schema::sqlForModel(Post::class, 'mysql');
+
+// Inspect the live database
+$table = Schema::describe('posts');       // normalized columns/indexes/foreign_keys
+Schema::hasTable('posts');
+Schema::getColumnListing('posts');
+
+// Diff / check
+$diff = Schema::check('posts', fn(Blueprint $t) => ...);
+$diff = Schema::checkModel(Post::class);
+if (!$diff->isEmpty()) {
+    foreach ($diff->summary() as $line) { echo $line . PHP_EOL; }
+}
+
+// Safe sync: creates missing table, adds missing columns/indexes (and FKs on MySQL/PgSQL)
+$result = Schema::syncModel(Post::class);
+// $result = ['created' => bool, 'added_columns' => [...], 'added_indexes' => [...],
+//            'dropped_columns' => [...], 'sql' => [...], 'diff' => SchemaDiff]
+
+// Optionally drop columns present in DB but not in the schema
+Schema::syncModel(Post::class, dropExtra: true);
+```
+
+### 5. SchemaDiff
+
+`Schema::check()` / `checkModel()` returns `Ace\Schema\SchemaDiff`:
+
+| Property / method | Meaning |
+|-------------------|---------|
+| `$diff->tableMissing` | Table does not exist |
+| `$diff->missingColumns` | Columns in blueprint but not in DB |
+| `$diff->extraColumns` | Columns in DB but not in blueprint |
+| `$diff->mismatchedColumns` | Type/nullability/default/primary differences with `issues[]` |
+| `$diff->missingIndexes` | Indexes expected but not present |
+| `$diff->extraIndexes` | Indexes present but not expected |
+| `$diff->missingForeignKeys` | Foreign keys expected but not present |
+| `$diff->isEmpty()` | `true` when the database matches exactly |
+| `$diff->isRepairable()` | `true` when safe sync can add missing objects |
+| `$diff->unresolvedIssues()` | Extra columns, type mismatches, extra indexes, missing FKs |
+| `$diff->summary()` | Human-readable lines |
+
+`sync` is **non-destructive** by default: type changes and extra columns are
+reported for a manual migration rather than altered/dropped automatically.
+Pass `--drop-extra` (CLI) or `dropExtra: true` to drop extra columns.
+
+### 6. CLI Workflow
+
+```bash
+php ace make:model Post            # scaffolds a model with defineSchema()
+php ace make:migration create_posts_table
+php ace schema:sql Post --driver=mysql   # inspect compile output
+php ace schema:check               # check all App\Models with defineSchema()
+php ace schema:check --model=Post
+php ace schema:sync                # create missing tables/columns/indexes
+php ace schema:sync --model=Post [--drop-extra]
+```
+
+### 7. Cross-Platform Notes
+
+- **Primary keys**: MySQL `AUTO_INCREMENT`, SQLite `INTEGER PRIMARY KEY AUTOINCREMENT`,
+  PostgreSQL `BIGSERIAL`/`SERIAL`.
+- **Booleans**: MySQL `TINYINT(1)`, SQLite `INTEGER`, PostgreSQL `BOOLEAN`.
+- **Enums**: MySQL native `ENUM`; SQLite/PostgreSQL `VARCHAR(255)` + `CHECK`.
+- **JSON**: MySQL `JSON`, PostgreSQL `JSONB`, SQLite `TEXT`.
+- **Type comparison** normalizes vendor-specific type names, so semantically
+  equivalent columns do not report false drift (e.g. MySQL `INT` vs SQLite `INTEGER`).
+- **SQLite limitations**: adding a `NOT NULL` column without a default to an
+  existing table is rejected during sync with a clear error — give it a default
+  or make it nullable. Primary/auto-increment columns cannot be added to an
+  existing SQLite table via sync.

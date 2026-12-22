@@ -260,17 +260,24 @@ class MigrationManager
         $template = "<?php
 
 use Ace\Migration;
+use Ace\Schema\Blueprint;
 
 class {$filename} extends Migration
 {
     public function up(): void
     {
-        // \$this->pdo->exec(\"CREATE TABLE ...\");
+        // \$this->createTable('products', function (Blueprint \$table) {
+        //     \$table->id();
+        //     \$table->string('name');
+        //     \$table->decimal('price', 10, 2)->default(0);
+        //     \$table->boolean('is_active')->default(true);
+        //     \$table->timestamps();
+        // });
     }
 
     public function down(): void
     {
-        // \$this->pdo->exec(\"DROP TABLE ...\");
+        // \$this->dropTable('products');
     }
 }
 ";

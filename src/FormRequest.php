@@ -40,6 +40,27 @@ abstract class FormRequest implements ArrayAccess
     }
 
     /**
+     * Policy/Gate helper for use inside authorize().
+     *
+     *   public function authorize(): bool
+     *   {
+     *       return $this->can('update', $this->route('post')) // or $this->can('create', Post::class)
+     *   }
+     */
+    protected function can(string $ability, mixed ...$arguments): bool
+    {
+        return Gate::allows($ability, ...$arguments);
+    }
+
+    /**
+     * Throw AuthorizationException (403) if the current user is not allowed.
+     */
+    protected function authorizeAbility(string $ability, mixed ...$arguments): void
+    {
+        Gate::authorize($ability, ...$arguments);
+    }
+
+    /**
      * Define the validation rules for the request.
      *
      * @return array [field => 'required|email|max:255']

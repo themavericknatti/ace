@@ -695,6 +695,21 @@ HTML;
         $content = str_replace('@auth', '<?php if(!\Ace\Application::isGuest()): ?>', $content);
         $content = str_replace('@guest', '<?php if(\Ace\Application::isGuest()): ?>', $content);
 
+        // 9a. Compiling Authorization tags (@can / @cannot / @endcan / @endcannot)
+        // Longer @endcannot must be replaced before @endcan.
+        $content = preg_replace(
+            '/@cannot\(((?:[^()]*|\((?:[^()]*|\([^()]*\))*\))*)\)/',
+            '<?php if(cannot($1)): ?>',
+            $content
+        );
+        $content = preg_replace(
+            '/@can\(((?:[^()]*|\((?:[^()]*|\([^()]*\))*\))*)\)/',
+            '<?php if(can($1)): ?>',
+            $content
+        );
+        $content = str_replace('@endcannot', '<?php endif; ?>', $content);
+        $content = str_replace('@endcan', '<?php endif; ?>', $content);
+
         // 9b. Compiling CSRF tag
         $content = str_replace('@csrf', '<?php echo csrf_field(); ?>', $content);
 

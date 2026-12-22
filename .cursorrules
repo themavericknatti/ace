@@ -14,15 +14,17 @@
 1. **NEVER put business logic in Controllers.** Controllers only orchestrate.
 2. **NEVER put database queries in Controllers or Services.** Only Repositories query the database.
 3. **ALWAYS validate user input** before passing to Services. Use `$this->validate()` or FormRequest classes.
+   **ALWAYS authorize actions** with Policies/Gate (`$this->authorize('update', $post)`, `$this->can(...)`, or FormRequest `authorize()`).
 4. **ALWAYS use the layered flow**: Controller → Service → Repository → Model.
 5. **ALWAYS use proper naming**: `UserController`, `UserService`, `UserRepository`, `StoreUserRequest`, `User` (model).
 
 ## File Locations
 - Controllers:   `app/Controllers/{Name}Controller.php`
-- Models:        `app/Models/{Name}.php`
+- Models:        `app/Models/{Name}.php` (optional `defineSchema(Blueprint $table)` for schema/casts/validation)
 - Services:      `app/Services/{Name}Service.php`
 - Repositories:  `app/Repositories/{Name}Repository.php`
 - FormRequests:  `app/Requests/{Action}{Name}Request.php`
+- Policies:      `app/Policies/{Name}Policy.php`
 - Middleware:    `app/Middlewares/{Name}Middleware.php`
 - Migrations:    `migrations/m_{timestamp}_{description}.php`
 - Views:         `views/{feature}/{action}.php`
@@ -31,10 +33,11 @@
 ## Code Generation Checklist
 When asked to create a feature, generate ALL of these:
 - [ ] Migration (if new table needed)
-- [ ] Model (`app/Models/`)
+- [ ] Model (`app/Models/`) with `defineSchema(\Ace\Schema\Blueprint $table)`
 - [ ] Repository (`app/Repositories/`)
 - [ ] Service (`app/Services/`)
 - [ ] FormRequest(s) (`app/Requests/`)
+- [ ] Policy (`app/Policies/`) when the feature authorizes actions on a model
 - [ ] Controller (`app/Controllers/`)
 - [ ] Routes (`routes/web.php`)
 - [ ] Views (`views/{feature}/`)

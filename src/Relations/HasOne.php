@@ -46,6 +46,16 @@ class HasOne extends Relation
         }
     }
 
+    public function getForeignKey(): string
+    {
+        return $this->foreignKey;
+    }
+
+    public function getLocalKey(): string
+    {
+        return $this->localKey;
+    }
+
     public function getResults(): ?Model
     {
         return $this->query->first();

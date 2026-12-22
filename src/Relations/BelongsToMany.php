@@ -84,9 +84,97 @@ class BelongsToMany extends Relation
         }
     }
 
+    public function getPivotTable(): string
+    {
+        return $this->pivotTable;
+    }
+
+    public function getForeignPivotKey(): string
+    {
+        return $this->foreignPivotKey;
+    }
+
+    public function getRelatedPivotKey(): string
+    {
+        return $this->relatedPivotKey;
+    }
+
+    public function getParentKey(): string
+    {
+        return $this->parentKey;
+    }
+
+    public function getRelatedKey(): string
+    {
+        return $this->relatedKey;
+    }
+
     public function getResults(): array
     {
         return $this->query->get();
+    }
+
+    /**
+     * Eager-load the related models in a single pivot join query.
+     */
+    public function eagerLoad(array $parents, string $relationName): void
+    {
+        $values = [];
+        foreach ($parents as $parent) {
+            $value = $parent->{$this->parentKey};
+            if ($value !== null) {
+                $values[] = $value;
+            }
+        }
+        $values = array_values(array_unique($values));
+
+        if (empty($values)) {
+            foreach ($parents as $parent) {
+                $parent->setRelation($relationName, []);
+            }
+            return;
+        }
+
+        $relatedTable = $this->relatedClass::tableName();
+        $pivot = $this->quoteIdentifier($this->pivotTable);
+        $parentAlias = '__ace_pivot_parent';
+
+        $query = $this->relatedClass::query()
+            ->onConnection($this->query->getConnectionName())
+            ->select($relatedTable . '.*')
+            ->addSelectRaw(
+                $pivot . '.' . $this->quoteIdentifier($this->foreignPivotKey) . ' AS ' . $this->quoteIdentifier($parentAlias)
+            )
+            ->join(
+                $this->pivotTable,
+                $this->pivotTable . '.' . $this->relatedPivotKey,
+                '=',
+                $relatedTable . '.' . $this->relatedKey
+            )
+            ->whereIn($this->pivotTable . '.' . $this->foreignPivotKey, $values);
+
+        $records = $query->get();
+        $grouped = [];
+        foreach ($records as $record) {
+            $parentKey = $record->raw($parentAlias) ?? $record->{$parentAlias};
+            $record->makeHidden($parentAlias);
+            $grouped[(string) $parentKey][] = $record;
+        }
+
+        foreach ($parents as $parent) {
+            $key = (string) $parent->{$this->parentKey};
+            $parent->setRelation($relationName, $grouped[$key] ?? []);
+        }
+    }
+
+    protected function database(): ?\Ace\Database
+    {
+        return $this->query->getDatabase() ?? (Application::$app->db ?? null);
+    }
+
+    protected function parentValue(): int|string|null
+    {
+        return $this->parent->attributes[$this->parentKey] ?? $this->parent->{$this->parentKey} ?? null;
     }
 
     /**
@@ -94,12 +182,12 @@ class BelongsToMany extends Relation
      */
     public function attach(int|string $id, array $attributes = []): bool
     {
-        $db = Application::$app->db ?? null;
+        $db = $this->database();
         if (!$db) {
             return false;
         }
 
-        $parentVal = $this->parent->attributes[$this->parentKey] ?? $this->parent->{$this->parentKey} ?? null;
+        $parentVal = $this->parentValue();
         if ($parentVal === null) {
             return false;
         }
@@ -110,10 +198,11 @@ class BelongsToMany extends Relation
         ]);
 
         $columns = array_keys($record);
-        $fields = implode(', ', array_map(fn($col) => "`$col`", $columns));
+        $fields = implode(', ', array_map(fn($col) => $this->quoteIdentifier($col), $columns));
         $placeholders = implode(', ', array_map(fn($col) => ":$col", $columns));
 
-        $stmt = $db->prepare("INSERT INTO `{$this->pivotTable}` ($fields) VALUES ($placeholders)");
+        $table = $this->quoteIdentifier($this->pivotTable);
+        $stmt = $db->prepare("INSERT INTO {$table} ($fields) VALUES ($placeholders)");
         return $stmt->execute($record);
     }
 
@@ -122,19 +211,22 @@ class BelongsToMany extends Relation
      */
     public function detach(int|string|array|null $ids = null): int
     {
-        $db = Application::$app->db ?? null;
+        $db = $this->database();
         if (!$db) {
             return 0;
         }
 
-        $parentVal = $this->parent->attributes[$this->parentKey] ?? $this->parent->{$this->parentKey} ?? null;
+        $parentVal = $this->parentValue();
         if ($parentVal === null) {
             return 0;
         }
 
+        $table = $this->quoteIdentifier($this->pivotTable);
+        $foreignKey = $this->quoteIdentifier($this->foreignPivotKey);
+
         if ($ids === null) {
             // Detach all
-            $stmt = $db->prepare("DELETE FROM `{$this->pivotTable}` WHERE `{$this->foreignPivotKey}` = :pid");
+            $stmt = $db->prepare("DELETE FROM {$table} WHERE {$foreignKey} = :pid");
             $stmt->execute(['pid' => $parentVal]);
             return $stmt->rowCount();
         }
@@ -144,24 +236,65 @@ class BelongsToMany extends Relation
             return 0;
         }
 
+        $relatedKey = $this->quoteIdentifier($this->relatedPivotKey);
         $placeholders = implode(',', array_fill(0, count($idList), '?'));
-        $stmt = $db->prepare("DELETE FROM `{$this->pivotTable}` WHERE `{$this->foreignPivotKey}` = ? AND `{$this->relatedPivotKey}` IN ($placeholders)");
-        $stmt->execute(array_merge([$parentVal], $idList));
+        $stmt = $db->prepare("DELETE FROM {$table} WHERE {$foreignKey} = ? AND {$relatedKey} IN ($placeholders)");
+        $stmt->execute(array_merge([$parentVal], array_values($idList)));
         return $stmt->rowCount();
     }
 
     /**
-     * Synchronize pivot records with a given list of IDs.
+     * Synchronize pivot records with a given list of IDs inside a transaction.
+     *
+     * @return array{attached: array, detached: array, updated: array}
      */
-    public function sync(array $ids): array
+    public function sync(array $ids, bool $detaching = true): array
     {
-        $this->detach();
-        $attached = [];
-        foreach ($ids as $id) {
-            if ($this->attach($id)) {
-                $attached[] = $id;
-            }
+        $db = $this->database();
+        if (!$db) {
+            return ['attached' => [], 'detached' => [], 'updated' => []];
         }
-        return ['attached' => $attached];
+
+        $parentVal = $this->parentValue();
+        if ($parentVal === null) {
+            return ['attached' => [], 'detached' => [], 'updated' => []];
+        }
+
+        $ids = array_values(array_unique($ids));
+
+        return $db->transaction(function () use ($ids, $detaching, $parentVal, $db): array {
+            $table = $this->quoteIdentifier($this->pivotTable);
+            $foreignKey = $this->quoteIdentifier($this->foreignPivotKey);
+            $relatedKey = $this->quoteIdentifier($this->relatedPivotKey);
+
+            $stmt = $db->prepare("SELECT {$relatedKey} FROM {$table} WHERE {$foreignKey} = :pid");
+            $stmt->execute(['pid' => $parentVal]);
+            $existing = array_map('strval', $stmt->fetchAll(\PDO::FETCH_COLUMN));
+
+            $target = array_map('strval', $ids);
+            $detachIds = $detaching ? array_values(array_diff($existing, $target)) : [];
+            $attachIds = array_values(array_diff($target, $existing));
+
+            if (!empty($detachIds)) {
+                $this->detach($detachIds);
+            }
+            foreach ($attachIds as $id) {
+                $this->attach($id);
+            }
+
+            return [
+                'attached' => $attachIds,
+                'detached' => $detachIds,
+                'updated' => [],
+            ];
+        });
+    }
+
+    /**
+     * Attach IDs that are not already present without detaching existing ones.
+     */
+    public function syncWithoutDetaching(array $ids): array
+    {
+        return $this->sync($ids, false);
     }
 }

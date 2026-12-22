@@ -419,6 +419,30 @@ if (!function_exists('user')) {
     }
 }
 
+if (!function_exists('can')) {
+    /**
+     * Determine if the current user can perform an ability.
+     *
+     *   @if(can('update', $post))
+     *   @if(can('create', Post::class))
+     *   @if(can('manage-settings'))
+     */
+    function can(string $ability, mixed ...$arguments): bool
+    {
+        return \Ace\Gate::allows($ability, ...$arguments);
+    }
+}
+
+if (!function_exists('cannot')) {
+    /**
+     * Determine if the current user cannot perform an ability.
+     */
+    function cannot(string $ability, mixed ...$arguments): bool
+    {
+        return !can($ability, ...$arguments);
+    }
+}
+
 if (!function_exists('user_first_name')) {
     /**
      * Get the first name of the currently authenticated user, or 'Profile' if guest or unnamed.

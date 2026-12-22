@@ -47,6 +47,16 @@ class BelongsTo extends Relation
         }
     }
 
+    public function getForeignKey(): string
+    {
+        return $this->foreignKey;
+    }
+
+    public function getOwnerKey(): string
+    {
+        return $this->ownerKey;
+    }
+
     public function getResults(): ?Model
     {
         return $this->query->first();

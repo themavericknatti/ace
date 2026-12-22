@@ -72,6 +72,36 @@ class Controller
     }
 
     /**
+     * Authorize the current user for an ability, or throw AuthorizationException (403).
+     *
+     *   $this->authorize('update', $post);
+     *   $this->authorize('create', Post::class);
+     *   $this->authorize('manage-settings');
+     */
+    protected function authorize(string $ability, mixed ...$arguments): void
+    {
+        Gate::authorize($ability, ...$arguments);
+    }
+
+    /**
+     * Determine whether the current user can perform an ability.
+     *
+     *   if ($this->can('update', $post)) { ... }
+     */
+    protected function can(string $ability, mixed ...$arguments): bool
+    {
+        return Gate::allows($ability, ...$arguments);
+    }
+
+    /**
+     * Determine whether the current user cannot perform an ability.
+     */
+    protected function cannot(string $ability, mixed ...$arguments): bool
+    {
+        return Gate::denies($ability, ...$arguments);
+    }
+
+    /**
      * Validate current request input using Ace\Validator.
      * Automatically flashes errors/old input and redirects back on failure (or returns 422 JSON for AJAX/API).
      *

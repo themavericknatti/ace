@@ -16,11 +16,13 @@
 - 🗂️ **Unified Storage & Disks**: Driver-based filesystem abstraction (`local`, `public`, extensible to S3/R2).
 - 🗄️ **ActiveRecord ORM with Soft Deletes & Nested Transactions**: Fluent queries, `withTrashed()`, `onlyTrashed()`, and savepoint-aware transactions.
 - 🛡️ **Defensive Security & Validation**: Strict request validation via `FormRequest`, XSS sanitization, CSRF protection, and API key management.
+- 🔐 **Policies & Gate Authorization**: Auto-discovered model policies (`app/Policies`), `Gate::allows/authorize`, `@can` view directives, route middleware, and controller/FormRequest helpers.
+- 🧱 **Model-Driven Cross-Platform Schema**: Fluent `Blueprint` definitions compiling to MySQL/SQLite/PostgreSQL, live schema diff/check, safe sync, derived casts/validation, and `schema:check`/`schema:sync`/`schema:sql` CLI commands.
 - 🎨 **Multi-Template Presentation Layer**: Blade-like template engine with `@vite`, `@checked`, `@selected`, `@disabled`, layout inheritance, and view compilation caching.
 - 📦 **Background Job Queue**: File/Database-backed worker queues for asynchronous background task execution.
 - 💳 **Unified Payments Engine**: Driver-based payment gateway integration (Paystack, Stripe, Flutterwave).
 - 🔁 **API Idempotency Manager**: Mutation deduplication and duplicate-request protection for modern API backends.
-- 📊 **Reporting-Ready QueryBuilder**: `groupBy`, `having`, aggregates, `pluck`, atomic increments, and row-level locking.
+- 📊 **Reporting-Ready QueryBuilder**: `groupBy`, `having`, aggregates, `pluck`, atomic increments, row-level locking, `whereHas`/`withCount`, subqueries/joins, `chunkById`/`cursor`/`lazy`, and full-table mutation protection.
 - 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, and production config caching.
 - ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, and increment support.
 
@@ -56,13 +58,13 @@ Ace Core organizes framework responsibilities into decoupled, reusable modules u
 | **HTTP & Routing** | `Ace\Router`, `Ace\Route`, `Ace\Request`, `Ace\Response` | RESTful routing, route groups, URL parameters, and HTTP responses. |
 | **HTTP Client** | `Ace\Http`, `Ace\HttpResponse` | Fluent REST client for consuming external web services and APIs. |
 | **Storage & Disks** | `Ace\Storage`, `Ace\Storage\LocalStorageDriver` | Driver-based filesystem abstraction with public/local disks and URLs. |
-| **Database & ORM** | `Ace\Database`, `Ace\Model`, `Ace\QueryBuilder`, `Ace\Relations\*` | PDO abstraction, Soft Deletes, savepoint transactions, and relationships. |
+| **Database & ORM** | `Ace\Database`, `Ace\Model`, `Ace\QueryBuilder`, `Ace\Relations\*`, `Ace\Schema` | PDO abstraction, Soft Deletes, savepoint transactions, relationships, and cross-platform schema blueprints/checks. |
 | **Validation** | `Ace\Validator`, `Ace\FormRequest` | Strict input validation rules, custom error messages, and payload sanitization. |
 | **Presentation** | `Ace\View`, `Ace\ViewData`, `Ace\TemplateManager` | Template compilation, `@vite`, boolean form directives, components, and layouts. |
 | **Queue & Worker** | `Ace\Queue`, `Ace\QueueWorker`, `Ace\Job` | Asynchronous task queues, worker daemon processing, and failure handling. |
 | **Payments** | `Ace\Payment`, `Ace\Payments\*` | Unified payment driver abstraction for multiple gateways. |
 | **Security & Firewall** | `Ace\Firewall`, `Ace\Middlewares\FirewallMiddleware`, `Ace\Guard`, `Ace\XssSanitizer` | Built-in WAF, CVE-2024-4577 / PHP2Shell armor, IP auto-banning, input & XSS sanitization. |
-| **Auth & Sessions** | `Ace\ApiKey`, `Ace\Hash`, `Ace\Session` | Session handling, bcrypt hashing, and API authentication. |
+| **Auth & Sessions** | `Ace\ApiKey`, `Ace\Hash`, `Ace\Session`, `Ace\Gate`, `Ace\Policy` | Session handling, password hashing, API authentication, and policy-based authorization. |
 | **Utilities** | `Ace\Collection`, `Ace\Paginator`, `Ace\Logger`, `Ace\Mail` | Fluent collections, data pagination, logging, and transactional email. |
 
 ---

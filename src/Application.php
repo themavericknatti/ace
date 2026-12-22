@@ -36,6 +36,14 @@ class Application
         // Merge config/*.php defaults with explicitly passed config (passed values win).
         $this->config = array_replace_recursive(Config::load($rootDir), $config);
 
+        // Initialize authorization policies from config (Gate starts clean per app boot).
+        Gate::reset();
+        $policiesConfig = (array) ($this->config['policies'] ?? []);
+        Gate::policies((array) ($policiesConfig['map'] ?? []));
+        if (!empty($policiesConfig['namespace'])) {
+            Gate::policyNamespace((string) $policiesConfig['namespace']);
+        }
+
         Logger::configure((array) ($this->config['logging'] ?? []));
         Cache::configure((array) ($this->config['cache'] ?? []));
         $securityConfig = (array) ($this->config['security'] ?? []);
@@ -283,12 +291,13 @@ class Application
             'isDebug' => $isDebug
         ];
 
-        // Render appropriate error screen
-        if ($code === 404) {
-            echo $this->router->renderView('errors/404', $errorData);
-        } else {
-            echo $this->router->renderView('errors/500', $errorData);
+        // Render appropriate error screen (use errors/{code} when available).
+        $errorView = 'errors/' . $code;
+        if ($this->view->resolveViewFile($errorView) === null) {
+            $errorView = $code === 404 ? 'errors/404' : 'errors/500';
         }
+
+        echo $this->router->renderView($errorView, $errorData);
         exit;
     }
 

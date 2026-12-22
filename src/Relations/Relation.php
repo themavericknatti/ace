@@ -55,6 +55,25 @@ abstract class Relation implements IteratorAggregate, Countable, ArrayAccess, Js
         return $this->query;
     }
 
+    public function getParent(): Model
+    {
+        return $this->parent;
+    }
+
+    public function getRelatedClass(): string
+    {
+        return $this->relatedClass;
+    }
+
+    /**
+     * Quote an identifier using the connection's driver.
+     */
+    protected function quoteIdentifier(string $identifier): string
+    {
+        $driver = $this->query->getDatabase()?->getDriver() ?: 'mysql';
+        return \Ace\Database::quoteIdentifier($identifier, $driver);
+    }
+
     /**
      * Forward calls dynamically to the underlying QueryBuilder.
      */

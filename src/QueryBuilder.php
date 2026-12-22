@@ -29,6 +29,10 @@ class QueryBuilder
     protected bool $forceDeleting = false;
     protected ?string $connection = null;
     protected array $eagerLoads = [];
+    protected bool $distinct = false;
+    protected ?string $tableAlias = null;
+    protected bool $allowFullTableMutations = false;
+    protected int $subQueryCounter = 0;
 
     protected static array $allowedOperators = [
         '=', '!=', '<>', '<', '<=', '>', '>=', 'LIKE', 'NOT LIKE', 'ILIKE', 'IS', 'IS NOT'
@@ -58,11 +62,40 @@ class QueryBuilder
     }
 
     /**
-     * Set target table or partition dynamically.
+     * Set target table or partition dynamically (optional alias).
      */
-    public function from(string $table): self
+    public function from(string $table, ?string $alias = null): self
     {
         $this->table = $table;
+        $this->tableAlias = $alias;
+        return $this;
+    }
+
+    /**
+     * Alias the target table, e.g. ->from('users')->as('u').
+     */
+    public function as(string $alias): self
+    {
+        $this->tableAlias = $alias;
+        return $this;
+    }
+
+    /**
+     * Select distinct rows.
+     */
+    public function distinct(bool $distinct = true): self
+    {
+        $this->distinct = $distinct;
+        return $this;
+    }
+
+    /**
+     * Explicitly allow update()/delete()/increment()/decrement() without a WHERE clause.
+     * Without this, full-table mutations are refused.
+     */
+    public function allowFullTableMutations(bool $allow = true): self
+    {
+        $this->allowFullTableMutations = $allow;
         return $this;
     }
 
@@ -117,8 +150,21 @@ class QueryBuilder
             return $this;
         }
 
-        $cleaned = array_map([$this, 'wrapColumn'], $columns);
+        $cleaned = array_map([$this, 'wrapSelectColumn'], $columns);
         $this->select = implode(', ', $cleaned);
+        return $this;
+    }
+
+    /**
+     * Add columns to the current SELECT list.
+     */
+    public function addSelect(string ...$columns): self
+    {
+        if (empty($columns)) {
+            return $this;
+        }
+        $cleaned = array_map([$this, 'wrapSelectColumn'], $columns);
+        $this->select = $this->select === '' ? implode(', ', $cleaned) : $this->select . ', ' . implode(', ', $cleaned);
         return $this;
     }
 
@@ -136,6 +182,74 @@ class QueryBuilder
             $this->params[$paramName] = $value;
         }
         return $this;
+    }
+
+    /**
+     * Append a raw SELECT expression (keeps existing columns).
+     */
+    public function addSelectRaw(string $expression, array $bindings = []): self
+    {
+        $this->appendSelectExpression($expression, $bindings);
+        return $this;
+    }
+
+    /**
+     * Add a subquery column: ->selectSub($subQuery, 'total').
+     */
+    public function selectSub(QueryBuilder|callable $query, string $alias): self
+    {
+        $sub = $this->resolveSubQuery($query);
+        [$sql, $bindings] = $this->extractSubQuery($sub);
+        $this->appendSelectExpression('(' . $sql . ') AS ' . $this->quoteIdentifier($alias), $bindings);
+        return $this;
+    }
+
+    protected function appendSelectExpression(string $expression, array $bindings = []): void
+    {
+        $expression = $this->mergeSubQueryBindings($expression, $bindings);
+        $this->select = $this->select === '' ? $expression : $this->select . ', ' . $expression;
+    }
+
+    /**
+     * Re-key placeholders from a subquery so they never collide with outer bindings.
+     */
+    protected function mergeSubQueryBindings(string $sql, array $bindings): string
+    {
+        if (empty($bindings)) {
+            return $sql;
+        }
+
+        $prefix = 'sub' . $this->subQueryCounter++ . '_';
+        $map = [];
+        foreach ($bindings as $key => $value) {
+            $newKey = $prefix . $key;
+            $map[$key] = $newKey;
+            $this->params[$newKey] = $value;
+        }
+
+        return preg_replace_callback('/:([A-Za-z0-9_]+)/', static function (array $m) use ($map): string {
+            return isset($map[$m[1]]) ? ':' . $map[$m[1]] : $m[0];
+        }, $sql) ?? $sql;
+    }
+
+    /**
+     * @return array{0: string, 1: array} [sql, bindings]
+     */
+    protected function extractSubQuery(QueryBuilder $sub): array
+    {
+        return [$sub->toSql(), $sub->getBindings()];
+    }
+
+    protected function resolveSubQuery(QueryBuilder|callable $query): QueryBuilder
+    {
+        if ($query instanceof QueryBuilder) {
+            return $query;
+        }
+
+        $sub = new self($this->modelClass);
+        $sub->onConnection($this->connection);
+        $result = $query($sub);
+        return $result instanceof QueryBuilder ? $result : $sub;
     }
 
     /**
@@ -219,13 +333,41 @@ class QueryBuilder
         $firstCol = $this->wrapColumn($first);
         $secondCol = $this->wrapColumn($second);
 
-        $joinType = strtoupper(trim($type));
-        if (!in_array($joinType, ['INNER', 'LEFT', 'RIGHT', 'CROSS'], true)) {
-            $joinType = 'INNER';
-        }
+        $joinType = $this->normalizeJoinType($type);
 
-        $this->joins[] = "{$joinType} JOIN `{$cleanTable}` ON {$firstCol} {$cleanOp} {$secondCol}";
+        $this->joins[] = "{$joinType} JOIN " . $this->quoteIdentifier($cleanTable) . " ON {$firstCol} {$cleanOp} {$secondCol}";
         return $this;
+    }
+
+    /**
+     * Join a derived table/subquery: ->joinSub($sub, 'alias', 'alias.id', '=', 'users.id').
+     */
+    public function joinSub(QueryBuilder|callable $query, string $as, string $first, string $operator, string $second, string $type = 'INNER'): self
+    {
+        $sub = $this->resolveSubQuery($query);
+        [$sql, $bindings] = $this->extractSubQuery($sub);
+        $sql = $this->mergeSubQueryBindings($sql, $bindings);
+        $cleanOp = in_array(strtoupper(trim($operator)), ['=', '!=', '<>', '<', '<=', '>', '>='], true)
+            ? strtoupper(trim($operator))
+            : '=';
+        $joinType = $this->normalizeJoinType($type);
+        $alias = preg_replace('/[^A-Za-z0-9_]/', '', $as) ?: 'sub';
+        $this->joins[] = "{$joinType} JOIN ({$sql}) AS " . $this->quoteIdentifier($alias)
+            . " ON {$this->wrapColumn($first)} {$cleanOp} {$this->wrapColumn($second)}";
+        return $this;
+    }
+
+    public function crossJoin(string $table): self
+    {
+        $cleanTable = preg_replace('/[^a-zA-Z0-9_]/', '', $table);
+        $this->joins[] = 'CROSS JOIN ' . $this->quoteIdentifier($cleanTable);
+        return $this;
+    }
+
+    protected function normalizeJoinType(string $type): string
+    {
+        $joinType = strtoupper(trim($type));
+        return in_array($joinType, ['INNER', 'LEFT', 'RIGHT', 'CROSS'], true) ? $joinType : 'INNER';
     }
 
     /**
@@ -514,6 +656,236 @@ class QueryBuilder
         return $this->whereRaw($sql, $bindings, 'OR');
     }
 
+    public function orWhereGroup(callable $callback): self
+    {
+        return $this->whereGroup($callback, 'OR');
+    }
+
+    /**
+     * Compare two columns: whereColumn('posts.user_id', '=', 'users.id').
+     */
+    public function whereColumn(string $first, string $operator = '=', ?string $second = null, string $boolean = 'AND'): self
+    {
+        if ($second === null) {
+            $second = $operator;
+            $operator = '=';
+        }
+
+        $op = strtoupper(trim($operator));
+        if (!in_array($op, ['=', '!=', '<>', '<', '<=', '>', '>='], true)) {
+            throw new \InvalidArgumentException("Unsupported column comparison operator: {$operator}");
+        }
+
+        $this->addSqlCondition($this->wrapColumn($first) . " {$op} " . $this->wrapColumn($second), $boolean);
+        return $this;
+    }
+
+    public function orWhereColumn(string $first, string $operator = '=', ?string $second = null): self
+    {
+        return $this->whereColumn($first, $operator, $second, 'OR');
+    }
+
+    /**
+     * Add an EXISTS (subquery) condition.
+     */
+    public function whereExists(QueryBuilder|callable $query, string $boolean = 'AND'): self
+    {
+        return $this->addExistsCondition($query, $boolean, false);
+    }
+
+    public function whereNotExists(QueryBuilder|callable $query, string $boolean = 'AND'): self
+    {
+        return $this->addExistsCondition($query, $boolean, true);
+    }
+
+    public function orWhereExists(QueryBuilder|callable $query): self
+    {
+        return $this->addExistsCondition($query, 'OR', false);
+    }
+
+    public function orWhereNotExists(QueryBuilder|callable $query): self
+    {
+        return $this->addExistsCondition($query, 'OR', true);
+    }
+
+    protected function addExistsCondition(QueryBuilder|callable $query, string $boolean, bool $not): self
+    {
+        $sub = $this->resolveSubQuery($query);
+        [$sql, $bindings] = $this->extractSubQuery($sub);
+        $sql = $this->mergeSubQueryBindings($sql, $bindings);
+        $this->addSqlCondition(($not ? 'NOT ' : '') . 'EXISTS (' . $sql . ')', $boolean);
+        return $this;
+    }
+
+    /**
+     * Filter parent rows that have at least one matching related row.
+     *
+     *   Post::query()->whereHas('comments', fn($q) => $q->where('approved', 1))->get();
+     *   Post::query()->whereHas('comments', null, '>=', 3)->get();
+     */
+    public function whereHas(string $relation, ?callable $callback = null, string $operator = '>=', int $count = 1): self
+    {
+        return $this->addRelationConstraint($relation, $callback, 'AND', false, $operator, $count);
+    }
+
+    public function orWhereHas(string $relation, ?callable $callback = null, string $operator = '>=', int $count = 1): self
+    {
+        return $this->addRelationConstraint($relation, $callback, 'OR', false, $operator, $count);
+    }
+
+    public function whereDoesntHave(string $relation, ?callable $callback = null): self
+    {
+        return $this->addRelationConstraint($relation, $callback, 'AND', true);
+    }
+
+    public function orWhereDoesntHave(string $relation, ?callable $callback = null): self
+    {
+        return $this->addRelationConstraint($relation, $callback, 'OR', true);
+    }
+
+    public function has(string $relation, string $operator = '>=', int $count = 1): self
+    {
+        return $this->addRelationConstraint($relation, null, 'AND', false, $operator, $count);
+    }
+
+    public function doesntHave(string $relation): self
+    {
+        return $this->addRelationConstraint($relation, null, 'AND', true);
+    }
+
+    /**
+     * Add "<relation>_count" subselect columns to the result set.
+     *
+     *   User::query()->withCount('posts')->get();
+     *   User::query()->withCount(['posts', 'comments as pending_comments' => fn($q) => $q->where('approved', 0)])->get();
+     */
+    public function withCount(array|string $relations): self
+    {
+        $items = is_array($relations) ? $relations : [$relations];
+
+        foreach ($items as $key => $value) {
+            if (is_int($key)) {
+                $relationSpec = (string) $value;
+                $callback = null;
+            } else {
+                $relationSpec = (string) $key;
+                $callback = is_callable($value) ? $value : null;
+            }
+
+            $relationName = trim($relationSpec);
+            $alias = $relationName . '_count';
+            if (preg_match('/^([A-Za-z0-9_]+)\s+as\s+([A-Za-z0-9_]+)$/i', $relationName, $m)) {
+                $relationName = $m[1];
+                $alias = $m[2];
+            }
+
+            [$sub] = $this->buildRelationSubQuery($relationName, $callback);
+            $sub->selectRaw('COUNT(*)');
+            [$sql, $bindings] = $this->extractSubQuery($sub);
+            $this->appendSelectExpression('(' . $sql . ') AS ' . $this->quoteIdentifier($alias), $bindings);
+        }
+
+        return $this;
+    }
+
+    protected function addRelationConstraint(
+        string $relation,
+        ?callable $callback,
+        string $boolean,
+        bool $not,
+        string $operator = '>=',
+        int $count = 1
+    ): self {
+        [$sub] = $this->buildRelationSubQuery($relation, $callback);
+
+        $useCount = !($count === 1 && $operator === '>=');
+
+        if (!$useCount) {
+            $sub->selectRaw('1');
+            [$sql, $bindings] = $this->extractSubQuery($sub);
+            $sql = $this->mergeSubQueryBindings($sql, $bindings);
+            $this->addSqlCondition(($not ? 'NOT ' : '') . 'EXISTS (' . $sql . ')', $boolean);
+            return $this;
+        }
+
+        $sub->selectRaw('COUNT(*)');
+        [$sql, $bindings] = $this->extractSubQuery($sub);
+        $sql = $this->mergeSubQueryBindings($sql, $bindings);
+        $op = in_array($operator, ['<', '<=', '>', '>=', '=', '!=', '<>'], true) ? $operator : '>=';
+        $paramName = 'has_' . count($this->params);
+        $this->params[$paramName] = $count;
+        $this->addSqlCondition('(' . $sql . ') ' . $op . ' :' . $paramName, $boolean);
+        return $this;
+    }
+
+    /**
+     * Build a correlated subquery for a relation method on the model.
+     *
+     * @return array{0: QueryBuilder, 1: string} [subquery, related table reference]
+     */
+    protected function buildRelationSubQuery(string $relation, ?callable $callback = null): array
+    {
+        $model = new $this->modelClass();
+        if (!method_exists($model, $relation)) {
+            throw new \InvalidArgumentException("Relation [{$relation}] is not defined on " . $this->modelClass . '.');
+        }
+
+        $relationObject = $model->{$relation}();
+        if (!$relationObject instanceof \Ace\Relations\Relation) {
+            throw new \InvalidArgumentException("Method [{$relation}] on " . $this->modelClass . ' is not a relation.');
+        }
+
+        $parentTable = $this->table;
+        $parentRef = $this->tableAlias !== null && $this->tableAlias !== '' ? $this->tableAlias : $parentTable;
+        $relatedClass = $relationObject->getRelatedClass();
+        $relatedTable = $relatedClass::tableName();
+
+        $sub = new self($relatedClass);
+        $sub->onConnection($this->connection);
+
+        $relatedRef = $relatedTable;
+        if ($relatedTable === $parentTable) {
+            $alias = '__ace_rel_' . $this->subQueryCounter;
+            $sub->from($relatedTable, $alias);
+            $relatedRef = $alias;
+        }
+
+        if ($relationObject instanceof \Ace\Relations\HasOne || $relationObject instanceof \Ace\Relations\HasMany) {
+            $sub->whereColumn(
+                $relatedRef . '.' . $relationObject->getForeignKey(),
+                '=',
+                $parentRef . '.' . $relationObject->getLocalKey()
+            );
+        } elseif ($relationObject instanceof \Ace\Relations\BelongsTo) {
+            $sub->whereColumn(
+                $relatedRef . '.' . $relationObject->getOwnerKey(),
+                '=',
+                $parentRef . '.' . $relationObject->getForeignKey()
+            );
+        } elseif ($relationObject instanceof \Ace\Relations\BelongsToMany) {
+            $pivot = $relationObject->getPivotTable();
+            $sub->join(
+                $pivot,
+                $pivot . '.' . $relationObject->getRelatedPivotKey(),
+                '=',
+                $relatedRef . '.' . $relationObject->getRelatedKey()
+            );
+            $sub->whereColumn(
+                $pivot . '.' . $relationObject->getForeignPivotKey(),
+                '=',
+                $parentRef . '.' . $relationObject->getParentKey()
+            );
+        } else {
+            throw new \InvalidArgumentException('Unsupported relation type for whereHas: ' . get_class($relationObject));
+        }
+
+        if ($callback !== null) {
+            $callback($sub);
+        }
+
+        return [$sub, $relatedRef];
+    }
+
     protected function addSqlCondition(string $sql, string $boolean = 'AND'): void
     {
         $boolean = strtoupper($boolean) === 'OR' ? 'OR' : 'AND';
@@ -640,6 +1012,21 @@ class QueryBuilder
     }
 
     /**
+     * Refuse destructive full-table mutations unless explicitly allowed or a WHERE condition exists.
+     */
+    protected function assertSafeMutation(string $operation): void
+    {
+        if ($this->allowFullTableMutations || !empty($this->conditions)) {
+            return;
+        }
+
+        throw new \LogicException(
+            "Refusing to {$operation} all rows in [" . $this->table . "] without a WHERE clause. "
+            . 'Add a condition or call ->allowFullTableMutations() to opt in explicitly.'
+        );
+    }
+
+    /**
      * Build the raw SELECT SQL statement.
      */
     public function toSql(): string
@@ -693,7 +1080,13 @@ class QueryBuilder
      */
     protected function buildSelectSql(string $select): string
     {
-        $sql = "SELECT {$select} FROM `{$this->table}`";
+        $distinct = $this->distinct ? 'DISTINCT ' : '';
+        $from = $this->quoteIdentifier($this->table);
+        if ($this->tableAlias !== null && $this->tableAlias !== '') {
+            $from .= ' AS ' . $this->quoteIdentifier($this->tableAlias);
+        }
+
+        $sql = "SELECT {$distinct}{$select} FROM {$from}";
 
         if (!empty($this->joins)) {
             $sql .= ' ' . implode(' ', $this->joins);
@@ -866,11 +1259,12 @@ class QueryBuilder
         foreach ($extra as $col => $val) {
             $cleanCol = preg_replace('/[^a-zA-Z0-9_]/', '', $col);
             $paramName = 'inc_' . count($updateParams) . '_' . $cleanCol;
-            $setParts[] = "`{$cleanCol}` = :{$paramName}";
+            $setParts[] = $this->quoteIdentifier($cleanCol) . " = :{$paramName}";
             $updateParams[$paramName] = $val;
         }
 
-        $sql = "UPDATE `{$this->table}` SET " . implode(', ', $setParts);
+        $this->assertSafeMutation('update');
+        $sql = 'UPDATE ' . $this->quoteIdentifier($this->table) . ' SET ' . implode(', ', $setParts);
         $whereClause = $this->compileWheres();
         if ($whereClause !== '') {
             $sql .= ' WHERE ' . $whereClause;
@@ -909,33 +1303,196 @@ class QueryBuilder
 
         $models = [];
         foreach ($records as $record) {
-            $model = new $this->modelClass();
-            if ($this->connection !== null && method_exists($model, 'setConnection')) {
-                $model->setConnection($this->connection);
-            }
-            if (method_exists($model, 'setTable')) {
-                $model->setTable($this->table);
-            }
-            $model->forceFill($record);
-            $models[] = $model;
+            $models[] = $this->hydrateRecord($record);
         }
 
         if (!empty($this->eagerLoads) && !empty($models)) {
             foreach ($this->eagerLoads as $relationName) {
-                $relation = null;
-                foreach ($models as $model) {
-                    if (method_exists($model, $relationName)) {
-                        $relation = $model->{$relationName}();
-                        break;
-                    }
-                }
-                if ($relation !== null && method_exists($relation, 'eagerLoad')) {
-                    $relation->eagerLoad($models, $relationName);
-                }
+                $this->eagerLoadRelationPath($models, explode('.', $relationName));
             }
         }
 
         return $models;
+    }
+
+    /**
+     * Convert a raw database row into a model instance.
+     */
+    protected function hydrateRecord(array $record): Model
+    {
+        $model = new $this->modelClass();
+        if ($this->connection !== null && method_exists($model, 'setConnection')) {
+            $model->setConnection($this->connection);
+        }
+        if (method_exists($model, 'setTable')) {
+            $model->setTable($this->table);
+        }
+        $model->forceFill($record);
+        return $model;
+    }
+
+    /**
+     * Eager load a relation path such as "posts" or "posts.comments".
+     *
+     * @param Model[] $models
+     * @param string[] $segments
+     */
+    protected function eagerLoadRelationPath(array $models, array $segments): void
+    {
+        if (empty($models) || empty($segments)) {
+            return;
+        }
+
+        $relationName = array_shift($segments);
+        if ($relationName === null || $relationName === '') {
+            return;
+        }
+
+        $relation = null;
+        foreach ($models as $model) {
+            if (method_exists($model, $relationName)) {
+                $candidate = $model->{$relationName}();
+                if ($candidate instanceof \Ace\Relations\Relation) {
+                    $relation = $candidate;
+                    break;
+                }
+            }
+        }
+
+        if ($relation === null || !method_exists($relation, 'eagerLoad')) {
+            return;
+        }
+
+        $relation->eagerLoad($models, $relationName);
+
+        if (empty($segments)) {
+            return;
+        }
+
+        $nested = [];
+        foreach ($models as $model) {
+            if (method_exists($model, 'getRelation')) {
+                $loaded = $model->getRelation($relationName);
+                if ($loaded instanceof Model) {
+                    $nested[] = $loaded;
+                } elseif (is_array($loaded)) {
+                    foreach ($loaded as $item) {
+                        if ($item instanceof Model) {
+                            $nested[] = $item;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!empty($nested)) {
+            $this->eagerLoadRelationPath($nested, $segments);
+        }
+    }
+
+    /**
+     * Stream query results one model at a time (low memory for large tables).
+     *
+     * @return \Generator<int, Model>
+     */
+    public function cursor(): \Generator
+    {
+        $db = $this->getDatabase();
+        if (!$db) {
+            return;
+        }
+
+        $statement = $db->prepare($this->toSql());
+        $this->bindQueryParams($statement, $this->params);
+        $statement->execute();
+
+        while (($record = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
+            yield $this->hydrateRecord($record);
+        }
+    }
+
+    /**
+     * Chunk results using keyset pagination by primary key (stable for large tables).
+     */
+    public function chunkById(int $count, callable $callback, ?string $column = null): bool
+    {
+        if ($count < 1) {
+            throw new \InvalidArgumentException('Chunk size must be at least 1.');
+        }
+
+        $column = $column ?? (new $this->modelClass())->primaryKey();
+        $lastId = null;
+
+        do {
+            $query = clone $this;
+            $query->orderBys = [];
+            $query->limit = $count;
+            $query->offset = null;
+
+            if ($lastId !== null) {
+                $query->where($column, '>', $lastId);
+            }
+            $query->orderBy($column, 'ASC');
+
+            $items = $query->get();
+            if (empty($items)) {
+                return true;
+            }
+
+            if ($callback($items) === false) {
+                return false;
+            }
+
+            $last = end($items);
+            $lastId = $last instanceof Model ? ($last->raw($column) ?? $last->{$column}) : ($last[$column] ?? null);
+        } while (count($items) === $count);
+
+        return true;
+    }
+
+    /**
+     * Lazily yield models in keyset-paginated chunks.
+     *
+     * @return \Generator<int, Model>
+     */
+    public function lazyById(int $chunkSize = 1000, ?string $column = null): \Generator
+    {
+        $column = $column ?? (new $this->modelClass())->primaryKey();
+        $lastId = null;
+
+        do {
+            $query = clone $this;
+            $query->orderBys = [];
+            $query->limit = $chunkSize;
+            $query->offset = null;
+
+            if ($lastId !== null) {
+                $query->where($column, '>', $lastId);
+            }
+            $query->orderBy($column, 'ASC');
+
+            $items = $query->get();
+            if (empty($items)) {
+                return;
+            }
+
+            foreach ($items as $item) {
+                yield $item;
+            }
+
+            $last = end($items);
+            $lastId = $last instanceof Model ? ($last->raw($column) ?? $last->{$column}) : ($last[$column] ?? null);
+        } while (count($items) === $chunkSize);
+    }
+
+    /**
+     * Alias for lazyById() using the model's primary key.
+     *
+     * @return \Generator<int, Model>
+     */
+    public function lazy(int $chunkSize = 1000): \Generator
+    {
+        yield from $this->lazyById($chunkSize);
     }
 
     /**
@@ -1020,7 +1577,21 @@ class QueryBuilder
      */
     public function exists(): bool
     {
-        return $this->count() > 0;
+        $db = $this->getDatabase();
+        if (!$db) {
+            return false;
+        }
+
+        if (!empty($this->groupBys) || !empty($this->havings)) {
+            return $this->count() > 0;
+        }
+
+        $sql = $this->buildSelectSql('1') . ' LIMIT 1';
+        $statement = $db->prepare($sql);
+        $this->bindQueryParams($statement, $this->params);
+        $statement->execute();
+
+        return $statement->fetchColumn() !== false;
     }
 
     /**
@@ -1034,7 +1605,7 @@ class QueryBuilder
         }
 
         if (!empty($this->groupBys) || !empty($this->havings)) {
-            $sql = 'SELECT COUNT(*) FROM (' . $this->buildSelectSql('1') . ') AS `_ace_count`';
+            $sql = 'SELECT COUNT(*) FROM (' . $this->buildSelectSql('1') . ') AS ' . $this->quoteIdentifier('_ace_count');
         } else {
             $sql = $this->buildSelectSql('COUNT(*)');
         }
@@ -1059,15 +1630,17 @@ class QueryBuilder
             return 0;
         }
 
+        $this->assertSafeMutation('update');
+
         $setParts = [];
         foreach ($values as $col => $val) {
             $cleanCol = preg_replace('/[^a-zA-Z0-9_]/', '', $col);
             $paramName = 'upd_' . count($this->params) . '_' . $cleanCol;
-            $setParts[] = "`$cleanCol` = :$paramName";
+            $setParts[] = $this->quoteIdentifier($cleanCol) . " = :$paramName";
             $this->params[$paramName] = $val;
         }
 
-        $sql = "UPDATE `{$this->table}` SET " . implode(', ', $setParts);
+        $sql = 'UPDATE ' . $this->quoteIdentifier($this->table) . ' SET ' . implode(', ', $setParts);
 
         $whereClause = $this->compileWheres();
         if ($whereClause !== '') {
@@ -1093,6 +1666,8 @@ class QueryBuilder
             return 0;
         }
 
+        $this->assertSafeMutation('delete');
+
         if ($this->isModelSoftDelete() && !$this->forceDeleting) {
             $deletedAtCol = defined("{$this->modelClass}::DELETED_AT")
                 ? constant("{$this->modelClass}::DELETED_AT")
@@ -1100,7 +1675,7 @@ class QueryBuilder
             return $this->update([$deletedAtCol => date('Y-m-d H:i:s')]);
         }
 
-        $sql = "DELETE FROM `{$this->table}`";
+        $sql = 'DELETE FROM ' . $this->quoteIdentifier($this->table);
 
         $whereClause = $this->compileWheres();
         if ($whereClause !== '') {
@@ -1119,7 +1694,16 @@ class QueryBuilder
     // =========================================================================
 
     /**
-     * Wrap column or table.column with backticks.
+     * Quote a SQL identifier using the active connection's driver.
+     */
+    protected function quoteIdentifier(string $identifier): string
+    {
+        $driver = $this->getDatabase()?->getDriver() ?: 'mysql';
+        return Database::quoteIdentifier($identifier, $driver);
+    }
+
+    /**
+     * Wrap column or table.column with driver-safe identifier quotes.
      */
     public function wrapColumn(string $column): string
     {
@@ -1129,9 +1713,23 @@ class QueryBuilder
         }
         if (str_contains($clean, '.')) {
             [$tbl, $col] = explode('.', $clean, 2);
-            return $col === '*' ? "`$tbl`.*" : "`$tbl`.`$col`";
+            return $col === '*'
+                ? $this->quoteIdentifier($tbl) . '.*'
+                : $this->quoteIdentifier($tbl) . '.' . $this->quoteIdentifier($col);
         }
-        return "`$clean`";
+        return $this->quoteIdentifier($clean);
+    }
+
+    /**
+     * Wrap a SELECT column with optional "column AS alias" support.
+     */
+    protected function wrapSelectColumn(string $column): string
+    {
+        $trimmed = trim($column);
+        if (preg_match('/^([A-Za-z0-9_.*]+)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)$/i', $trimmed, $m)) {
+            return $this->wrapColumn($m[1]) . ' AS ' . $this->quoteIdentifier($m[2]);
+        }
+        return $this->wrapColumn($trimmed);
     }
 
     /**
@@ -1144,7 +1742,8 @@ class QueryBuilder
             $deletedAtCol = defined("{$this->modelClass}::DELETED_AT")
                 ? constant("{$this->modelClass}::DELETED_AT")
                 : 'deleted_at';
-            $wrappedCol = "`{$this->table}`.`{$deletedAtCol}`";
+            $tableRef = $this->tableAlias !== null && $this->tableAlias !== '' ? $this->tableAlias : $this->table;
+            $wrappedCol = $this->quoteIdentifier($tableRef) . '.' . $this->quoteIdentifier($deletedAtCol);
 
             if ($this->onlyTrashed) {
                 $softDeleteClause = "{$wrappedCol} IS NOT NULL";

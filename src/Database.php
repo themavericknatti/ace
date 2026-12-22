@@ -156,6 +156,25 @@ class Database
     }
 
     /**
+     * Quote a SQL identifier for the given (or active) database driver.
+     */
+    public static function quoteIdentifier(string $identifier, ?string $driver = null): string
+    {
+        if ($driver === null) {
+            $driver = isset(Application::$app)
+                ? (Application::$app->db?->getDriver() ?: 'mysql')
+                : 'mysql';
+        }
+
+        $driver = strtolower((string) $driver);
+        if (in_array($driver, ['pgsql', 'postgres', 'postgresql'], true)) {
+            return '"' . str_replace('"', '""', $identifier) . '"';
+        }
+
+        return '`' . str_replace('`', '``', $identifier) . '`';
+    }
+
+    /**
      * Helper to prepare PDO statement
      */
     public function prepare(string $sql): \PDOStatement

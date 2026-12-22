@@ -17,6 +17,7 @@ class Router
     protected array $dynamicIndex = [];
     protected ?array $autoNamedRoutes = null;
     protected ?array $currentRoute = null;
+    protected array $currentParams = [];
     protected array $publicRoutes = [];
     public Request $request;
     public Response $response;
@@ -149,6 +150,22 @@ class Router
         }
         $key = strtolower($this->currentRoute['method']) . ':' . $this->currentRoute['path'];
         return isset($this->publicRoutes[$key]);
+    }
+
+    /**
+     * Get all route parameters for the currently dispatching route.
+     */
+    public function currentParams(): array
+    {
+        return $this->currentParams;
+    }
+
+    /**
+     * Get a single route parameter for the currently dispatching route.
+     */
+    public function param(string $name, mixed $default = null): mixed
+    {
+        return $this->currentParams[$name] ?? $default;
     }
 
     /**
@@ -398,6 +415,7 @@ class Router
 
         if (array_key_exists($path, $this->routes[$method])) {
             $this->currentRoute = ['method' => $method, 'path' => $path];
+            $this->currentParams = [];
             $this->executeRouteMiddlewares($method, $path);
             return [true, $this->executeCallback($this->routes[$method][$path])];
         }
@@ -406,6 +424,7 @@ class Router
         if ($match !== null) {
             [$route, $params] = $match;
             $this->currentRoute = ['method' => $method, 'path' => $route];
+            $this->currentParams = $params;
             $this->executeRouteMiddlewares($method, $route);
             return [true, $this->executeCallback($this->routes[$method][$route], $params)];
         }
