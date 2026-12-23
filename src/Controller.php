@@ -72,6 +72,210 @@ class Controller
     }
 
     /**
+     * Get the active application locale.
+     */
+    public function getLocale(): string
+    {
+        return Lang::getLocale();
+    }
+
+    /**
+     * Get the normalized list of supported locale codes.
+     * Uses $supported when provided, otherwise reads config('supported_locales').
+     * Returns an empty array when no allowlist is configured.
+     *
+     * @param array<int, string>|null $supported
+     * @return array<int, string>
+     */
+    public function supportedLocales(?array $supported = null): array
+    {
+        $source = $supported;
+        if ($source === null) {
+            $configured = Application::$app->config['supported_locales'] ?? [];
+            $source = is_array($configured) ? $configured : [];
+        }
+
+        $normalized = [];
+        foreach ($source as $code) {
+            $code = strtolower(trim((string) $code));
+            if ($code !== '' && preg_match('/^[a-z]{2,3}(?:[_-][a-z0-9]{2,8})?$/', $code)) {
+                $normalized[] = $code;
+            }
+        }
+
+        return array_values(array_unique($normalized));
+    }
+
+    /**
+     * Set the active application locale, optionally validating against supported
+     * locales and persisting the selection in the session.
+     *
+     * @param array<int, string>|null $supported Allowed locale codes (defaults to config('supported_locales'))
+     * @return string The resulting active locale
+     */
+    public function setLocale(
+        string $locale,
+        ?array $supported = null,
+        bool $persist = true,
+        string $sessionKey = 'locale'
+    ): string {
+        $candidate = strtolower(trim($locale));
+
+        if ($this->isValidLocale($candidate, $supported)) {
+            Lang::setLocale($candidate);
+            if ($persist && isset(Application::$app->session)) {
+                Application::$app->session->set($sessionKey, $candidate);
+            }
+            return $candidate;
+        }
+
+        return Lang::getLocale();
+    }
+
+    /**
+     * Resolve and apply the active locale from query string, session, or app config.
+     * Valid query-string selections are persisted in the session.
+     *
+     * @param array<int, string>|null $supported Allowed locale codes (defaults to config('supported_locales'))
+     * @return string The resolved active locale
+     */
+    public function resolveLocale(
+        ?array $supported = null,
+        string $queryKey = 'lang',
+        string $sessionKey = 'locale'
+    ): string {
+        $request = Application::$app->request ?? null;
+        $session = Application::$app->session ?? null;
+
+        if ($request !== null) {
+            $requested = strtolower(trim((string) $request->query($queryKey, '')));
+            if ($requested !== '' && $this->isValidLocale($requested, $supported)) {
+                return $this->setLocale($requested, $supported, true, $sessionKey);
+            }
+        }
+
+        if ($session !== null && $session->has($sessionKey)) {
+            $saved = strtolower(trim((string) $session->get($sessionKey)));
+            if ($this->isValidLocale($saved, $supported)) {
+                Lang::setLocale($saved);
+                return $saved;
+            }
+        }
+
+        $configured = strtolower(trim((string) (Application::$app->config['locale'] ?? Lang::getLocale())));
+        if ($this->isValidLocale($configured, $supported)) {
+            Lang::setLocale($configured);
+            return $configured;
+        }
+
+        $allowed = $this->supportedLocales($supported);
+        if ($allowed !== []) {
+            Lang::setLocale($allowed[0]);
+            return $allowed[0];
+        }
+
+        return Lang::getLocale();
+    }
+
+    /**
+     * Route-ready action that switches the locale, persists it in the session,
+     * and redirects safely back without carrying over the ?lang query parameter.
+     *
+     *   $router->get('/lang/{locale}', [HomeController::class, 'switchLocale'])->name('lang.switch');
+     *
+     * @param array<int, string>|null $supported Allowed locale codes (defaults to config('supported_locales'))
+     */
+    public function switchLocale(
+        string $locale,
+        ?string $fallback = null,
+        ?array $supported = null,
+        string $queryKey = 'lang',
+        string $sessionKey = 'locale'
+    ): void {
+        $this->setLocale($locale, $supported, true, $sessionKey);
+
+        $target = $fallback ?? '/';
+        $referer = (string) ($_SERVER['HTTP_REFERER'] ?? '');
+
+        if ($referer !== '') {
+            $cleanTarget = $this->safeRefererWithoutQueryKey($referer, $queryKey);
+            if ($cleanTarget !== null) {
+                $target = $cleanTarget;
+            }
+        }
+
+        $this->redirect($target);
+    }
+
+    /**
+     * Translate a key using the active or specified locale.
+     *
+     * @param array<string, mixed> $replace
+     */
+    protected function trans(string $key, array $replace = [], ?string $locale = null): string
+    {
+        return Lang::get($key, $replace, $locale);
+    }
+
+    /**
+     * Check whether a normalized locale code is valid and allowed.
+     *
+     * @param array<int, string>|null $supported
+     */
+    protected function isValidLocale(string $locale, ?array $supported = null): bool
+    {
+        if ($locale === '' || !preg_match('/^[a-z]{2,3}(?:[_-][a-z0-9]{2,8})?$/', $locale)) {
+            return false;
+        }
+
+        $allowed = $this->supportedLocales($supported);
+        return $allowed === [] || in_array($locale, $allowed, true);
+    }
+
+    /**
+     * Validate a referer URL as same-origin (or relative) and strip a query parameter.
+     */
+    private function safeRefererWithoutQueryKey(string $referer, string $queryKey): ?string
+    {
+        $parsed = parse_url($referer);
+        if (!is_array($parsed)) {
+            return null;
+        }
+
+        $isRelative = !isset($parsed['host']) && !isset($parsed['scheme']);
+        if ($isRelative) {
+            $path = $parsed['path'] ?? '/';
+            if (!str_starts_with($path, '/') || str_starts_with($path, '//')) {
+                return null;
+            }
+        } else {
+            $appUrl = $_ENV['APP_URL'] ?? (Application::$app->config['url'] ?? null);
+            if (!$appUrl) {
+                return null;
+            }
+            $base = parse_url((string) $appUrl);
+            if (!is_array($base) || !isset($base['host'], $parsed['host'])) {
+                return null;
+            }
+            $sameOrigin = hash_equals(strtolower($base['host']), strtolower($parsed['host']))
+                && (($base['port'] ?? null) === ($parsed['port'] ?? null))
+                && (($base['scheme'] ?? null) === ($parsed['scheme'] ?? null));
+            if (!$sameOrigin) {
+                return null;
+            }
+            $path = $parsed['path'] ?? '/';
+        }
+
+        $query = [];
+        if (!empty($parsed['query'])) {
+            parse_str($parsed['query'], $query);
+            unset($query[$queryKey]);
+        }
+
+        return $path . ($query !== [] ? '?' . http_build_query($query) : '');
+    }
+
+    /**
      * Authorize the current user for an ability, or throw AuthorizationException (403).
      *
      *   $this->authorize('update', $post);

@@ -8,6 +8,7 @@
 /storage/
 /views/
 /scratch/
+/lang/
 
 # Application Scripts & Local Hosting Config
 /ace
