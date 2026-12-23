@@ -1703,6 +1703,30 @@ if (!function_exists('vite')) {
     }
 }
 
+if (!function_exists('trans')) {
+    /**
+     * Translate the given key using the active application locale.
+     *
+     * @param array<string, mixed> $replace
+     */
+    function trans(string $key, array $replace = [], ?string $locale = null): string
+    {
+        return \Ace\Lang::get($key, $replace, $locale);
+    }
+}
+
+if (!function_exists('lang')) {
+    /**
+     * Alias for trans().
+     *
+     * @param array<string, mixed> $replace
+     */
+    function lang(string $key, array $replace = [], ?string $locale = null): string
+    {
+        return \Ace\Lang::get($key, $replace, $locale);
+    }
+}
+
 if (!function_exists('db_transaction')) {
     /**
      * Execute a callback inside a database transaction with automatic commit/rollback.

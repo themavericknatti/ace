@@ -160,7 +160,12 @@ class Logger
             );
         }
 
-        file_put_contents(self::getLogFile(), $formattedMessage, FILE_APPEND | LOCK_EX);
+        $logFile = self::getLogFile();
+        $logDir = dirname($logFile);
+        if (!is_dir($logDir)) {
+            @mkdir($logDir, 0755, true);
+        }
+        file_put_contents($logFile, $formattedMessage, FILE_APPEND | LOCK_EX);
     }
 
     /**

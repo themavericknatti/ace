@@ -152,7 +152,10 @@ class Cache
     public static function flush(): bool
     {
         self::$memory = [];
-        $files = glob(self::directory() . '/ace_cache_*.cache') ?: [];
+        $files = array_merge(
+            glob(self::directory() . '/ace_cache_*.cache') ?: [],
+            glob(self::directory() . '/ace_tags_*.json') ?: []
+        );
         $ok = true;
         foreach ($files as $file) {
             if (is_file($file) && !@unlink($file)) {
@@ -160,6 +163,106 @@ class Cache
             }
         }
         return $ok;
+    }
+
+    /**
+     * Create a tag-scoped cache handle.
+     *
+     * @param string|string[] $tags
+     */
+    public static function tags(string|array $tags): TagCache
+    {
+        $normalized = [];
+        foreach ((array) $tags as $tag) {
+            $tag = trim((string) $tag);
+            if ($tag !== '') {
+                $normalized[] = $tag;
+            }
+        }
+        if (empty($normalized)) {
+            throw new \InvalidArgumentException('At least one cache tag is required.');
+        }
+        return new TagCache(array_values(array_unique($normalized)));
+    }
+
+    protected static function tagFile(string $tag): string
+    {
+        return self::ensureDirectory() . '/ace_tags_' . sha1($tag) . '.json';
+    }
+
+    /**
+     * Keys currently associated with a tag.
+     *
+     * @return string[]
+     */
+    public static function taggedKeys(string $tag): array
+    {
+        $file = self::tagFile($tag);
+        if (!is_file($file)) {
+            return [];
+        }
+        $keys = json_decode((string) @file_get_contents($file), true);
+        return is_array($keys) ? array_values(array_filter($keys, 'is_string')) : [];
+    }
+
+    /**
+     * Record that a cache key belongs to a tag.
+     */
+    public static function recordTag(string $tag, string $key): void
+    {
+        self::updateTagIndex($tag, static function (array $keys) use ($key): array {
+            if (!in_array($key, $keys, true)) {
+                $keys[] = $key;
+            }
+            return $keys;
+        });
+    }
+
+    /**
+     * Remove a cache key from a tag index.
+     */
+    public static function removeTag(string $tag, string $key): void
+    {
+        self::updateTagIndex($tag, static fn(array $keys): array => array_values(array_filter(
+            $keys,
+            static fn($existing) => $existing !== $key
+        )));
+    }
+
+    /**
+     * Remove a tag index entirely.
+     */
+    public static function forgetTag(string $tag): bool
+    {
+        $file = self::tagFile($tag);
+        return is_file($file) ? @unlink($file) : true;
+    }
+
+    /**
+     * @param callable(string[]): string[] $mutator
+     */
+    protected static function updateTagIndex(string $tag, callable $mutator): void
+    {
+        $file = self::tagFile($tag);
+        $handle = @fopen($file, 'c+');
+        if ($handle === false) {
+            return;
+        }
+
+        try {
+            @flock($handle, LOCK_EX);
+            rewind($handle);
+            $decoded = json_decode((string) stream_get_contents($handle), true);
+            $keys = is_array($decoded) ? array_values(array_filter($decoded, 'is_string')) : [];
+            $keys = $mutator($keys);
+            ftruncate($handle, 0);
+            rewind($handle);
+            fwrite($handle, json_encode(array_values(array_unique($keys))));
+            fflush($handle);
+        } finally {
+            @flock($handle, LOCK_UN);
+            fclose($handle);
+        }
     }
 
     public static function increment(string $key, int $step = 1, int $ttlSeconds = 0): int

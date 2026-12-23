@@ -2,12 +2,13 @@
 
 namespace Ace;
 
+use Ace\Exceptions\ViteManifestException;
 use Closure;
 use Exception;
 
 class View
 {
-    public const COMPILER_VERSION = '2.0';
+    public const COMPILER_VERSION = '2.1';
 
     private string $viewsDir;
     private string $cacheDir;
@@ -497,6 +498,21 @@ class View
     public function includeIf(string $view, array $params = []): string
     {
         return $this->resolveViewFile($view) !== null ? $this->include($view, $params) : '';
+    }
+
+    /**
+     * Include the first view that exists from the given list.
+     *
+     * @param array<int, string> $views
+     */
+    public function includeFirst(array $views, array $params = []): string
+    {
+        foreach ($views as $view) {
+            if (is_string($view) && $view !== '' && $this->resolveViewFile($view) !== null) {
+                return $this->include($view, $params);
+            }
+        }
+        return '';
     }
 
     public function includeWhen(bool $condition, string $view, array $params = []): string
@@ -1007,81 +1023,224 @@ HTML;
         return '<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>';
     }
 
+    /** @var string|null Explicit CSP nonce applied to Vite-generated tags. */
+    private static ?string $viteNonce = null;
+
+    /**
+     * Set (or clear) the CSP nonce embedded in Vite-generated tags.
+     */
+    public static function setViteNonce(?string $nonce): void
+    {
+        $nonce = $nonce !== null ? trim($nonce) : '';
+        self::$viteNonce = $nonce !== '' ? $nonce : null;
+    }
+
+    public static function viteNonce(): ?string
+    {
+        if (self::$viteNonce !== null) {
+            return self::$viteNonce;
+        }
+
+        $configured = self::viteConfig()['nonce'];
+        return is_string($configured) && trim($configured) !== '' ? trim($configured) : null;
+    }
+
+    /**
+     * Resolve Vite settings from config/vite.php with sensible defaults.
+     *
+     * @return array{hot_file: string, build_directory: string, manifest: ?string, assets_url: ?string, dev_url: string, entries: array, react_refresh: bool, nonce: ?string}
+     */
+    protected static function viteConfig(): array
+    {
+        $defaults = [
+            'hot_file' => 'public/hot',
+            'build_directory' => 'build',
+            'manifest' => null,
+            'assets_url' => null,
+            'dev_url' => 'http://localhost:5173',
+            'entries' => [],
+            'react_refresh' => false,
+            'nonce' => null,
+        ];
+
+        $configured = (isset(Application::$app) && is_array(Application::$app->config['vite'] ?? null))
+            ? Application::$app->config['vite']
+            : [];
+
+        $configured = array_filter($configured, static fn($value) => $value !== null);
+        return array_replace($defaults, $configured);
+    }
+
+    protected static function viteRootDir(): string
+    {
+        return isset(Application::$ROOT_DIR) ? Application::$ROOT_DIR : dirname(__DIR__);
+    }
+
+    protected static function viteHotFile(array $config): string
+    {
+        $hotFile = (string) $config['hot_file'];
+        if ($hotFile === '') {
+            return self::viteRootDir() . '/public/hot';
+        }
+        if (str_starts_with($hotFile, '/') || preg_match('/^[A-Za-z]:[\\\\\\/]/', $hotFile)) {
+            return $hotFile;
+        }
+        return rtrim(self::viteRootDir(), '/\\') . '/' . ltrim($hotFile, '/\\');
+    }
+
+    protected static function viteDevUrl(array $config): string
+    {
+        $hotFile = self::viteHotFile($config);
+        if (!file_exists($hotFile)) {
+            return '';
+        }
+
+        $url = rtrim(trim((string) @file_get_contents($hotFile)), '/');
+        return $url !== '' ? $url : rtrim((string) $config['dev_url'], '/');
+    }
+
+    protected static function viteNonceAttribute(): string
+    {
+        $nonce = self::viteNonce();
+        return $nonce !== null ? ' nonce="' . self::escape($nonce) . '"' : '';
+    }
+
+    /**
+     * React Fast Refresh preamble required by @vitejs/plugin-react.
+     * Returns an empty string in production (no dev server running).
+     */
+    public static function renderViteReactRefresh(): string
+    {
+        $config = self::viteConfig();
+        $devUrl = self::viteDevUrl($config);
+        if ($devUrl === '') {
+            return '';
+        }
+
+        $nonce = self::viteNonceAttribute();
+        return <<<HTML
+<script type="module"{$nonce}>
+import RefreshRuntime from "{$devUrl}/@react-refresh";
+RefreshRuntime.injectIntoGlobalHook(window);
+window.\$RefreshReg\$ = () => {};
+window.\$RefreshSig\$ = () => (type) => type;
+window.__vite_plugin_react_preamble_installed__ = true;
+</script>
+HTML;
+    }
+
     public static function renderVite(...$entrypoints): string
     {
+        $config = self::viteConfig();
+
         $flattened = [];
         foreach ($entrypoints as $entry) {
             if (is_array($entry)) {
                 foreach ($entry as $sub) {
                     $flattened[] = (string) $sub;
                 }
-            } else {
-                $flattened[] = (string) $entry;
+            } elseif (is_string($entry) && trim($entry) !== '') {
+                $flattened[] = $entry;
             }
         }
 
-        $rootDir = Application::$ROOT_DIR ?? dirname(__DIR__, 2);
+        if (empty($flattened)) {
+            $flattened = array_values(array_map('strval', (array) ($config['entries'] ?? [])));
+        }
+
+        if (empty($flattened)) {
+            return '';
+        }
+
+        $rootDir = self::viteRootDir();
         $publicDir = $rootDir . '/public';
-        $hotFile = $publicDir . '/hot';
+        $nonce = self::viteNonceAttribute();
+        $preamble = !empty($config['react_refresh']) ? self::renderViteReactRefresh() : '';
 
-        if (file_exists($hotFile)) {
-            $viteDevUrl = rtrim(trim((string) @file_get_contents($hotFile)), '/');
-            if ($viteDevUrl === '') {
-                $viteDevUrl = 'http://localhost:5173';
-            }
-
-            $tags = ["<script type=\"module\" src=\"{$viteDevUrl}/@vite/client\"></script>"];
+        $devUrl = self::viteDevUrl($config);
+        if ($devUrl !== '') {
+            $tags = [$preamble, "<script type=\"module\" src=\"{$devUrl}/@vite/client\"{$nonce}></script>"];
             foreach ($flattened as $entry) {
                 $entryClean = ltrim($entry, '/');
                 if (preg_match('/\.(css|scss|sass|less|styl)$/i', $entryClean)) {
-                    $tags[] = "<link rel=\"stylesheet\" href=\"{$viteDevUrl}/{$entryClean}\">";
+                    $tags[] = "<link rel=\"stylesheet\" href=\"{$devUrl}/{$entryClean}\"{$nonce}>";
                 } else {
-                    $tags[] = "<script type=\"module\" src=\"{$viteDevUrl}/{$entryClean}\"></script>";
+                    $tags[] = "<script type=\"module\" src=\"{$devUrl}/{$entryClean}\"{$nonce}></script>";
                 }
             }
-            return implode("\n", $tags);
+            return implode("\n", array_filter($tags));
         }
 
-        $manifestPath = $publicDir . '/build/manifest.json';
-        if (!file_exists($manifestPath)) {
-            $manifestPath = $publicDir . '/build/.vite/manifest.json';
+        $buildDir = trim((string) $config['build_directory'], '/');
+        $manifestPath = $config['manifest'] !== null
+            ? (str_starts_with((string) $config['manifest'], '/') || preg_match('/^[A-Za-z]:[\\\\\\/]/', (string) $config['manifest'])
+                ? (string) $config['manifest']
+                : rtrim($rootDir, '/\\') . '/' . ltrim((string) $config['manifest'], '/\\'))
+            : $publicDir . '/' . $buildDir . '/manifest.json';
+
+        if ($config['manifest'] === null && !file_exists($manifestPath)) {
+            $manifestPath = $publicDir . '/' . $buildDir . '/.vite/manifest.json';
         }
 
         if (file_exists($manifestPath)) {
             $manifest = json_decode((string) file_get_contents($manifestPath), true) ?: [];
+            $assetsUrl = $config['assets_url'] !== null
+                ? rtrim((string) $config['assets_url'], '/')
+                : ($buildDir !== '' ? '/' . $buildDir : '');
+
             $tags = [];
+            $missing = [];
             foreach ($flattened as $entry) {
                 $entryClean = ltrim($entry, '/');
-                if (isset($manifest[$entryClean])) {
-                    $chunk = $manifest[$entryClean];
-                    $file = $chunk['file'] ?? '';
-                    if ($file) {
-                        if (preg_match('/\.(css|scss)$/i', $file)) {
-                            $tags[] = "<link rel=\"stylesheet\" href=\"/build/{$file}\">";
-                        } else {
-                            $tags[] = "<script type=\"module\" src=\"/build/{$file}\"></script>";
-                        }
+                if (!isset($manifest[$entryClean])) {
+                    $missing[] = $entryClean;
+                    continue;
+                }
+
+                $chunk = $manifest[$entryClean];
+                $file = (string) ($chunk['file'] ?? '');
+                if ($file !== '') {
+                    if (preg_match('/\.(css|scss)$/i', $file)) {
+                        $tags[] = "<link rel=\"stylesheet\" href=\"{$assetsUrl}/{$file}\"{$nonce}>";
+                    } else {
+                        $tags[] = "<script type=\"module\" src=\"{$assetsUrl}/{$file}\"{$nonce}></script>";
                     }
-                    if (!empty($chunk['css'])) {
-                        foreach ($chunk['css'] as $cssFile) {
-                            $tags[] = "<link rel=\"stylesheet\" href=\"/build/{$cssFile}\">";
-                        }
+                }
+                if (!empty($chunk['css'])) {
+                    foreach ((array) $chunk['css'] as $cssFile) {
+                        $tags[] = "<link rel=\"stylesheet\" href=\"{$assetsUrl}/{$cssFile}\"{$nonce}>";
                     }
                 }
             }
+
+            if (!empty($missing)) {
+                throw new ViteManifestException(
+                    'Vite manifest is missing entr' . (count($missing) === 1 ? 'y' : 'ies') . ': '
+                    . implode(', ', $missing) . ". Run the Vite build or check your entrypoint paths (manifest: {$manifestPath})."
+                );
+            }
+
             if (!empty($tags)) {
-                return implode("\n", array_unique($tags));
+                $tags = array_values(array_unique($tags));
+                if ($preamble !== '') {
+                    array_unshift($tags, $preamble);
+                }
+                return implode("\n", $tags);
             }
         }
 
+        // No dev server and no manifest: emit plain references so developers can see the entrypoints.
         $tags = [];
         foreach ($flattened as $entry) {
             $entryClean = '/' . ltrim($entry, '/');
-            if (preg_match('/\.(css|scss)$/i', $entry)) {
-                $tags[] = "<link rel=\"stylesheet\" href=\"{$entryClean}\">";
+            if (preg_match('/\.(css|scss|sass|less|styl)$/i', $entry)) {
+                $tags[] = "<link rel=\"stylesheet\" href=\"{$entryClean}\"{$nonce}>";
             } else {
-                $tags[] = "<script type=\"module\" src=\"{$entryClean}\"></script>";
+                $tags[] = "<script type=\"module\" src=\"{$entryClean}\"{$nonce}></script>";
             }
+        }
+        if ($preamble !== '') {
+            array_unshift($tags, $preamble);
         }
         return implode("\n", $tags);
     }
@@ -1453,6 +1612,8 @@ HTML;
                 return $this->compileInclude('include', $args, false);
             case 'includeIf':
                 return $this->compileInclude('includeIf', $args, false);
+            case 'includeFirst':
+                return $this->compileInclude('includeFirst', $args, false);
             case 'includeWhen':
             case 'includeUnless':
                 $parts = self::splitArguments($args);
@@ -1507,6 +1668,10 @@ HTML;
                 return '<?php echo method_field(' . $args . '); ?>';
             case 'vite':
                 return '<?php echo \\Ace\\View::renderVite(' . $args . '); ?>';
+            case 'viteReactRefresh':
+                return '<?php echo \\Ace\\View::renderViteReactRefresh(); ?>';
+            case 'lang':
+                return '<?php echo trans(' . $args . '); ?>';
             case 'css':
                 return '<?php echo \\Ace\\View::renderCssFramework(' . $args . '); ?>';
             case 'paginate':
@@ -1617,6 +1782,10 @@ HTML;
             case 'css':
                 return '<?php echo \\Ace\\View::renderCssFramework(); ?>';
 
+            case 'vite':
+                return '<?php echo \\Ace\\View::renderVite(); ?>';
+            case 'viteReactRefresh':
+                return '<?php echo \\Ace\\View::renderViteReactRefresh(); ?>';
             case 'activeTemplate':
                 return '<?php echo active_template(); ?>';
             case 'dd':
@@ -1671,6 +1840,10 @@ HTML;
 
         $viewExpr = '(string)(' . $parts[0] . ')';
         $dataExpr = $this->compileScopedData($parts[1] ?? null);
+
+        if ($method === 'includeFirst') {
+            return '<?php echo $this->includeFirst((array)(' . $parts[0] . '), ' . $dataExpr . '); ?>';
+        }
 
         if ($method === 'startComponent') {
             return '<?php $this->startComponent(' . $viewExpr . ', ' . $dataExpr . '); ?>';

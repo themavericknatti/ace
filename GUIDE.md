@@ -738,6 +738,10 @@ Views live in `views/` and use a **Blade-like template syntax** compiled to PHP.
 | `@includeIf('view')` | Include when the view exists | |
 | `@includeWhen($cond, 'view', [...])` | Conditional include | |
 | `@includeUnless($cond, 'view', [...])` | Conditional include (negated) | |
+| `@includeFirst(['a', 'b'], [...])` | Include the first view that exists | `@includeFirst(['admin/nav', 'nav'])` |
+| `@lang('key', [...])` | Translate a key with the active locale | `@lang('messages.welcome', ['app' => 'Ace'])` |
+| `@vite('entry')` | Render Vite dev/build asset tags | `@vite('resources/css/app.css')` |
+| `@viteReactRefresh` | React Fast Refresh preamble (dev only) | `@viteReactRefresh` |
 | `@each('view', $items, 'item', 'empty-view')` | Render each item | |
 | `@unless($cond)` / `@endunless` | Negated conditional | |
 | `@switch($v)` / `@case($x)` / `@default` / `@endswitch` | Switch blocks | |
@@ -818,6 +822,100 @@ Ace requires **no Node.js, npm, or build step** for frontend styling:
 - **CSP Ready**: The default `SecurityHeadersMiddleware` policy allows `https://cdn.tailwindcss.com` in `script-src` and the Bootstrap CDNs (`cdn.jsdelivr.net`, `maxcdn.bootstrapcdn.com`), so `@css`/`@tailwind`/`@bootstrap` work without extra CSP config. Set `CSP_POLICY` or `config/security.php` → `csp.policy` to override.
 - **Automatic Pagination Sync**: When `@tailwind` or `@bootstrap` is used, `@paginate` automatically switches to match that framework's design!
 - **Generate Layouts**: `php ace make:layout admin --framework=tailwind`
+
+### Vite Asset Pipeline (`@vite`)
+
+`@vite` renders asset tags for a Vite build. It works in three modes:
+
+| Condition | Output |
+|---|---|
+| `public/hot` exists (dev server running) | `@vite/client` plus one tag per entry pointing at the dev server |
+| A Vite manifest exists | Hashed files from the manifest (`<script type="module">` + CSS `<link>` tags) |
+| Neither | Plain references to the entry paths (useful while scaffolding) |
+
+```html
+<head>
+    @viteReactRefresh
+    @vite('resources/css/app.css', 'resources/js/app.js')
+</head>
+```
+
+Configuration lives in `config/vite.php` (env overrides in parentheses):
+
+| Key | Env | Default | Purpose |
+|-----|-----|---------|---------|
+| `hot_file` | `VITE_HOT_FILE` | `public/hot` | Dev-server hot file (absolute or root-relative) |
+| `build_directory` | `VITE_BUILD_DIR` | `build` | Build output directory under `public/` |
+| `manifest` | `VITE_MANIFEST` | `null` | Explicit manifest path (otherwise `manifest.json` / `.vite/manifest.json` in the build dir) |
+| `assets_url` | `VITE_ASSETS_URL` | `/<build_directory>` | Public URL prefix for built assets (e.g. a CDN) |
+| `dev_url` | `VITE_DEV_URL` | `http://localhost:5173` | Fallback when `public/hot` is empty |
+| `entries` | `VITE_ENTRIES` | `[]` | Default entrypoints used when `@vite` is called with no arguments |
+| `react_refresh` | `VITE_REACT_REFRESH` | `false` | Auto-prepend the React Fast Refresh preamble in dev mode |
+| `nonce` | `VITE_NONCE` | `null` | CSP nonce added to generated tags (also settable at runtime via `View::setViteNonce($nonce)`) |
+
+- In dev mode the React preamble is emitted only while a dev server is running; `@viteReactRefresh` renders nothing in production.
+- When a manifest exists but a requested entry is missing, a `Ace\Exceptions\ViteManifestException` is thrown (run the build or fix the entry path).
+- The `vite(...)` helper is an alias for `View::renderVite(...)`.
+
+### Localization (`@lang`, `trans()`)
+
+Translations are plain PHP arrays in `lang/{locale}/{file}.php` (dotted keys) and optional flat JSON files in `lang/{locale}.json`:
+
+```php
+// lang/en/messages.php
+return [
+    'welcome' => 'Welcome to :app',
+    'auth' => ['failed' => 'These credentials do not match our records.'],
+];
+```
+
+```php
+// lang/fr/messages.php
+return [
+    'welcome' => 'Bienvenue sur :app',
+];
+```
+
+```php
+trans('messages.welcome', ['app' => 'Ace']);   // "Welcome to Ace"
+trans('messages.auth.failed');                  // nested dot notation
+Lang::setLocale('fr');                          // switch locale at runtime
+Lang::has('messages.welcome');                  // existence check
+```
+
+In views: `@lang('messages.welcome', ['app' => 'Ace'])`. Missing keys fall back to `fallback_locale`, and unresolved keys return the key itself.
+
+- `APP_LOCALE` and `APP_FALLBACK_LOCALE` in `.env` set the defaults (see `config/app.php`); `Ace\Lang::configure($locale, $fallback, $langDir)` is called automatically on boot.
+- Placeholders support `:name` and `:Name`; both replace with the supplied value.
+
+### Task Scheduler (`schedule:run`)
+
+Register recurring tasks in `routes/console.php` (the file receives `$schedule` and `$rootDir`):
+
+```php
+<?php
+/** @var \Ace\Scheduler $schedule */
+
+$schedule->command('queue:work --stop-when-empty')->everyMinute()->withoutOverlapping();
+
+$schedule->call(function () {
+    \Ace\Cache::flush();
+}, 'Flush cache')->dailyAt('02:30');
+
+$schedule->exec('npm run build')->weeklyOn(0, '03:00')->timezone('Africa/Lagos');
+```
+
+```bash
+php ace schedule:list          # list tasks + next run time
+php ace schedule:run           # run tasks that are due now
+php ace schedule:run --force   # run every registered task regardless of schedule
+```
+
+- Frequencies: `everyMinute()`, `everyFiveMinutes()`, `everyFifteenMinutes()`, `everyThirtyMinutes()`, `hourly()`, `hourlyAt($minute)`, `daily()`, `dailyAt('02:30')`, `twiceDaily()`, `weekly()`, `weeklyOn($day, '03:00')`, `monthly()`, `monthlyOn($day)`, `quarterly()`, `yearly()`, `weekdays()`, `cron('0 3 * * *')`.
+- Modifiers: `when(fn() => ...)`, `withoutOverlapping($minutes)`, `timezone('...')`, `name('...')`.
+- Cron expressions use standard 5-field syntax (`*`, lists, ranges, steps, day-of-week `0-7`) and are validated when registered (`Ace\CronExpression`).
+- Add to crontab: `* * * * * cd /path/to/app && php ace schedule:run >> /dev/null 2>&1`.
+- Task results (success / failure / skipped) are written through `Ace\Logger`.
 
 ### View Example
 
@@ -1096,6 +1194,8 @@ php ace migrate:status       # Show migration status
 | `php ace config:cache` | Cache resolved configuration for production |
 | `php ace config:clear` | Remove cached configuration |
 | `php ace cache:clear` | Flush application cache entries |
+| `php ace schedule:list` | List registered scheduled tasks and next run times |
+| `php ace schedule:run [--force]` | Run due scheduled tasks (`--force` runs all) |
 | `php ace health` | Run environment, storage, and database health checks |
 | `php ace down` | Enable maintenance mode |
 | `php ace up` | Disable maintenance mode |
@@ -1567,6 +1667,24 @@ migration creates both `jobs` and `failed_jobs` tables automatically.
 
 Set `QUEUE_DRIVER=sync` in `.env` to execute jobs immediately (useful for
 development and testing). When no database is configured, jobs also run synchronously.
+
+### Scheduled Tasks
+
+For time-based triggering (instead of dispatching), use the task scheduler:
+
+```php
+// routes/console.php
+/** @var \Ace\Scheduler $schedule */
+$schedule->command('queue:work --stop-when-empty')->everyMinute();
+$schedule->call(fn() => \App\Services\ReportService::buildMonthly(), 'Monthly report')->monthlyOn(1, '03:00');
+```
+
+```bash
+php ace schedule:list   # inspect tasks and next run times
+php ace schedule:run    # run tasks that are due (call from cron every minute)
+```
+
+See [Task Scheduler](#task-scheduler-schedulerun) for the full frequency list.
 
 ---
 
@@ -2129,6 +2247,17 @@ Cache::forget('settings.currencies');
 ```
 
 Files are stored in `storage/cache` with atomic writes and TTL support.
+
+Tag-scoped caching lets you invalidate groups of keys at once:
+
+```php
+Cache::tags('users')->put('users.all', $users, 300);
+Cache::tags(['users', 'dashboard'])->remember('dashboard.stats', 60, fn() => buildStats());
+
+Cache::tags('users')->flush();   // drops every key recorded under the "users" tag
+```
+
+Keys written through a tagged cache are tracked in tag index files (`ace_tags_*.json`); `Cache::flush()` clears them too. Unrelated keys are never touched by a tagged flush.
 
 ### Configuration Auto-Loading & Feature Toggles
 

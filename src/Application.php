@@ -46,6 +46,10 @@ class Application
 
         Logger::configure((array) ($this->config['logging'] ?? []));
         Cache::configure((array) ($this->config['cache'] ?? []));
+        Lang::configure(
+            (string) ($this->config['locale'] ?? 'en'),
+            (string) ($this->config['fallback_locale'] ?? 'en')
+        );
         $securityConfig = (array) ($this->config['security'] ?? []);
         if (!empty($securityConfig['firewall']) && is_array($securityConfig['firewall'])) {
             Firewall::configure($securityConfig['firewall']);

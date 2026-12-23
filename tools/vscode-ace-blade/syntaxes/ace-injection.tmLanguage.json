@@ -47,7 +47,7 @@
     },
     "directive-with-args": {
       "name": "meta.directive.ace",
-      "begin": "(@)(if|elseif|unless|isset|empty|can|cannot|canany|env|foreach|forelse|for|while|switch|case|extends|layout|section|yield|includeIf|includeWhen|includeUnless|include|each|component|slot|push|prepend|stack|props|class|style|json|checked|selected|disabled|readonly|required|method|vite|css|paginate|url|session|error|templateAsset|template|dd|dump)\\s*(\\()",
+      "begin": "(@)(if|elseif|unless|isset|empty|can|cannot|canany|env|foreach|forelse|for|while|switch|case|extends|layout|section|yield|includeIf|includeWhen|includeUnless|includeFirst|include|each|component|slot|push|prepend|stack|props|class|style|json|checked|selected|disabled|readonly|required|method|vite|css|paginate|url|session|error|templateAsset|template|lang|dd|dump)\\s*(\\()",
       "beginCaptures": {
         "1": { "name": "punctuation.definition.directive.ace" },
         "2": { "name": "keyword.control.directive.ace" },
@@ -64,7 +64,7 @@
     },
     "directive-plain": {
       "name": "keyword.control.directive.ace",
-      "match": "(@)(else|endif|endunless|endisset|endempty|endauth|endguest|endcan|endcannot|endcanany|endenv|endproduction|endforeach|endforelse|endfor|endwhile|endswitch|endsection|stop|show|append|overwrite|endcomponent|endslot|endpush|endprepend|endonce|enderror|endsession|endtemplate|auth|guest|production|csrf|toasts|tailwind|bootstrapCss|bootstrapJs|bootstrap|css|activeTemplate|dd|dump|once|break|continue|default)\\b",
+      "match": "(@)(else|endif|endunless|endisset|endempty|endauth|endguest|endcan|endcannot|endcanany|endenv|endproduction|endforeach|endforelse|endfor|endwhile|endswitch|endsection|stop|show|append|overwrite|endcomponent|endslot|endpush|endprepend|endonce|enderror|endsession|endtemplate|auth|guest|production|csrf|toasts|tailwind|bootstrapCss|bootstrapJs|bootstrap|css|viteReactRefresh|activeTemplate|dd|dump|once|break|continue|default)\\b",
       "captures": {
         "1": { "name": "punctuation.definition.directive.ace" }
       }

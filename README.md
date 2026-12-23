@@ -18,13 +18,15 @@
 - 🛡️ **Defensive Security & Validation**: Strict request validation via `FormRequest`, XSS sanitization, CSRF protection, and API key management.
 - 🔐 **Policies & Gate Authorization**: Auto-discovered model policies (`app/Policies`), `Gate::allows/authorize`, `@can` view directives, route middleware, and controller/FormRequest helpers.
 - 🧱 **Model-Driven Cross-Platform Schema**: Fluent `Blueprint` definitions compiling to MySQL/SQLite/PostgreSQL, live schema diff/check, safe sync, derived casts/validation, and `schema:check`/`schema:sync`/`schema:sql` CLI commands.
-- 🎨 **Multi-Template Presentation Layer**: Blade-like engine with `@extends`/`@section`, components + `@props` + slots, `@push`/`@stack`/`@once`, `$loop` metadata, `@class`/`@style`/`@json`, `@vite`, `@checked`/`@selected`/`@disabled`, shared data/composers, versioned view cache, `view:lint`, and a VS Code highlighting/snippets extension.
+- 🎨 **Multi-Template Presentation Layer**: Blade-like engine with `@extends`/`@section`, components + `@props` + slots, `@push`/`@stack`/`@once`, `$loop` metadata, `@class`/`@style`/`@json`, `@vite` (+ `@viteReactRefresh`), `@checked`/`@selected`/`@disabled`, shared data/composers, versioned view cache, `view:lint`, and a VS Code highlighting/snippets extension.
+- 🌍 **Localization**: File-based translations (`lang/{locale}/*.php`, `lang/{locale}.json`) with fallback locale, `:placeholder` replacement, `trans()`/`lang()` helpers, and `@lang`.
+- ⏰ **Task Scheduler**: Cron-style scheduled tasks (`routes/console.php`) with fluent frequencies, `when()` guards, overlap locks, `php ace schedule:run` and `schedule:list`.
 - 📦 **Background Job Queue**: File/Database-backed worker queues for asynchronous background task execution.
 - 💳 **Unified Payments Engine**: Driver-based payment gateway integration (Paystack, Stripe, Flutterwave).
 - 🔁 **API Idempotency Manager**: Mutation deduplication and duplicate-request protection for modern API backends.
 - 📊 **Reporting-Ready QueryBuilder**: `groupBy`, `having`, aggregates, `pluck`, atomic increments, row-level locking, `whereHas`/`withCount`, subqueries/joins, `chunkById`/`cursor`/`lazy`, and full-table mutation protection.
 - 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, and production config caching.
-- ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, and increment support.
+- ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, increment support, and tag-based invalidation (`Cache::tags()`).
 
 ---
 
@@ -205,6 +207,7 @@ In your Blade templates (`views/**/*.php`):
 ```html
 <head>
     <!-- Automatic Vite HMR in development & production manifest loading -->
+    @viteReactRefresh
     @vite('resources/css/app.css', 'resources/js/app.js')
 </head>
 <body>
@@ -249,7 +252,13 @@ In your Blade templates (`views/**/*.php`):
 - `@once` prevents duplicate script inclusion when partials are rendered repeatedly.
 - `View::share('key', $value)` and `View::composer('layouts/*', ...)` inject shared data.
 - `{{ $value }}` escapes strings, arrays, enums, and `Stringable` objects safely; wrap trusted HTML in `Ace\HtmlString` or `html('...')`.
+- `@includeFirst(['admin/nav', 'nav'])` includes the first view that exists.
+- `@lang('messages.welcome', ['app' => 'Ace'])` translates with the active locale (`lang/{locale}/*.php`).
 - `php ace view:lint [path] [--json]` checks templates for unbalanced/duplicate directives.
+
+#### Vite asset pipeline
+
+`config/vite.php` (or `.env`) controls the pipeline: `VITE_BUILD_DIR`, `VITE_MANIFEST`, `VITE_ASSETS_URL` (CDN prefix), `VITE_DEV_URL`, `VITE_ENTRIES` (default entrypoints so `@vite` can be called bare), `VITE_REACT_REFRESH`, and `VITE_NONCE` (CSP nonce; also `View::setViteNonce($nonce)`). A manifest entry that is missing throws `Ace\Exceptions\ViteManifestException` instead of silently rendering nothing.
 - **VS Code**: build and install the local extension for directive highlighting and snippets:
   ```bash
   python tools/vscode-ace-blade/build_vsix.py
