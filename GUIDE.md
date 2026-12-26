@@ -40,6 +40,8 @@
 27. [Authorization: Policies & Gate](#27-authorization-policies--gate)
 28. [Schema & Model-Driven Databases](#28-schema--model-driven-databases)
 29. [Debug Dump UI & Error Pages](#29-debug-dump-ui--error-pages)
+30. [Database Performance & Fast Queries](#30-database-performance--fast-queries)
+31. [Runtime, Boot & Cache Optimizations](#31-runtime-boot--cache-optimizations)
 
 ---
 
@@ -2875,3 +2877,149 @@ Set the page accent with `<body class="ace-ui ace-error-page" data-accent="amber
 | `Ace\Ui\DumpFormatter` | Converts values to safe HTML trees and ANSI terminal output |
 | `Ace\Ui\DebugPage` | Full-page / inline `dd()` and `dump()` renderer, caller metadata, CLI dump |
 | `Ace\Ui\Assets` | Scoped CSS and interaction JS for error pages, debug pages, and mascots |
+
+---
+
+## 30. Database Performance & Fast Queries
+
+Ace includes built-in read and write optimizations to keep database access fast by default.
+
+### 1. Timestamp Columns Skipped by Default on Reads
+
+When `QueryBuilder` executes a default `SELECT *` query with **no joins** and **no explicit `select(...)`**, it automatically resolves the table's column list (from `$model->attributes()`, `schemaColumnNames()`, or the cached `getTableColumns()`) and excludes `created_at` and `updated_at`.
+
+To include timestamps on a query, opt in with `withTimestamps()`:
+
+```php
+// Default: skips created_at and updated_at when the table schema is known
+$users = User::query()->where('status', 'active')->get();
+
+// Include timestamps when you actually need them
+$users = User::query()
+    ->withTimestamps()
+    ->where('status', 'active')
+    ->get();
+
+// Explicitly disable again on a shared query builder
+$users = $query->withoutTimestamps()->get();
+```
+
+> **Note:** On `JOIN` queries or queries with an explicit `->select(...)`, Ace leaves your column list untouched to avoid ambiguous column errors. On `UPDATE`, `Model::save()` only updates `updated_at` and no longer rewrites `created_at`.
+
+### 2. Lean Array Reads (`getArrays()` / `raw()`)
+
+`get()` hydrates every row into a full `Model` object. For read-only lists, exports, and high-throughput API endpoints, skip hydration and fetch plain associative arrays instead:
+
+```php
+$rows = User::query()
+    ->select('id', 'name', 'email')
+    ->where('status', 'active')
+    ->getArrays();
+
+// Alias
+$rows = User::query()->where('status', 'active')->raw();
+```
+
+### 3. Batch Inserts (`insertMany()`)
+
+Avoid calling `Model::create()` or `save()` in a loop for bulk writes. Use `insertMany()` to execute chunked multi-row `INSERT INTO ... VALUES (...), (...)` statements inside a transaction (automatically handling timestamps, mass-assignment guards, input sanitization, and casts):
+
+```php
+$inserted = User::insertMany([
+    ['name' => 'Ada', 'email' => 'ada@example.com'],
+    ['name' => 'Linus', 'email' => 'linus@example.com'],
+    ['name' => 'Grace', 'email' => 'grace@example.com'],
+]);
+
+// Custom chunk size (default: 500 rows per INSERT)
+$inserted = User::insertMany($largeDataset, chunkSize: 1000);
+```
+
+### 4. Connection & Caching Defaults
+
+| Setting / Feature | Default | Notes |
+|-------------------|---------|-------|
+| Persistent PDO (`DB_PERSISTENT`) | `true` (MySQL / PostgreSQL) | Reuses connections across requests to skip TCP/auth handshakes. Set `DB_PERSISTENT=false` in `.env` to disable. SQLite is never persistent. |
+| Schema Cache (`DB_SCHEMA_CACHE`) | `true` outside `testing` | Caches table column lists in `storage/framework/schema_cache.php` and is cleared automatically by `MigrationManager` after migrations/rollbacks. |
+| Prepared Statement Cache | Enabled per connection (limit 128) | Reuses prepared `\PDOStatement` objects by SQL string within a request. Call `$db->clearStatementCache()` if needed in long-running workers. |
+| `Model::save()` existence probe | `SELECT 1 ... LIMIT 1` | Replaces `SELECT COUNT(*)` when saving a fresh model with a manually assigned primary key. |
+
+### 5. Checklist for Maximum Throughput
+
+- **Add indexes** on every column used in `WHERE`, `JOIN`, and `ORDER BY`.
+- **Use eager loading** (`->with(['relation'])`) to prevent N+1 queries.
+- **Select only what you need** on tables with large `TEXT`, `JSON`, or `BLOB` columns.
+- **Paginate** with `limit()` or keyset pagination (`WHERE id > :last_id ORDER BY id LIMIT 50`) instead of `Model::all()` or high `OFFSET`.
+- **Cache hot reads** with `Cache` or `TagCache`.
+- **Enable PHP OPcache** (`opcache.enable=1` in `php.ini`) in local and production environments.
+
+---
+
+## 31. Runtime, Boot & Cache Optimizations
+
+Beyond database queries, Ace minimizes per-request boot, session, cache, and runtime overhead.
+
+### 1. OPcache & JIT (Production `php.ini`)
+
+PHP does **not** allow scripts to force-enable `opcache.enable`, `opcache.validate_timestamps`, or `opcache.jit` at runtime — they must be set in `php.ini`:
+
+```ini
+opcache.enable=1
+opcache.enable_cli=0
+opcache.validate_timestamps=0
+opcache.memory_consumption=256
+opcache.max_accelerated_files=20000
+opcache.jit=tracing
+opcache.jit_buffer_size=128M
+```
+
+> **Note:** With `opcache.validate_timestamps=0`, reload PHP-FPM/Apache after each deploy so updated files are picked up.
+
+You can verify the live runtime configuration with `HealthCheck::opcacheStatus()`:
+
+```php
+$status = \Ace\HealthCheck::opcacheStatus();
+// ['enabled' => true, 'validate_timestamps' => false, 'jit' => 'tracing', 'recommended_ok' => true]
+```
+
+And optimize Composer's autoloader on deploy:
+
+```bash
+composer dump-autoload --optimize --classmap-authoritative
+```
+
+### 2. Single Config Load, Lazy Boot & Opt-In Auto-Migrations
+
+- **Single `Config::load()`:** `public/index.php` passes `configLoaded: true` to `new Application($rootDir, $config, true)` so `config/*.php` is loaded only once per request. `config/settings.json` is also cached in memory by file mtime.
+- **Opt-in auto-migrations:** `APP_AUTO_MIGRATE` now defaults to `false` in all environments. Run `php ace migrate` during dev/deploy, or explicitly set `APP_AUTO_MIGRATE=true` in `.env` if you want automatic migrations.
+- **Smart `Session` (web vs. API):** On web routes, the PHP session starts automatically by default so **both** `$app->session->set(...)` and raw `$_SESSION['user_id'] = 23` work seamlessly. API routes (`/api/*`) stay stateless with no session cookie or file lock. Set `SESSION_LAZY=true` in `.env` if you only use `$app->session` and want `session_start()` deferred until first read/write.
+- **Lazy `Database`:** Set `DB_LAZY=true` in `.env` (or `'lazy' => true` in `config/database.php`) to defer opening the PDO connection until the first `$app->getDb()` / `Database::connection()` call.
+
+### 3. Self-Cleaning File Cache & Easy Redis Switch
+
+Ace keeps the zero-dependency file cache as the default, with automatic bounded garbage collection so it stays clean without slowing requests down:
+
+```env
+CACHE_DRIVER=file
+CACHE_PATH=storage/cache
+CACHE_MAX_FILES=1000       # Evict oldest entries down to 80% when exceeded
+CACHE_GC_INTERVAL=300      # At most once every 5 minutes across requests
+CACHE_GC_PROBABILITY=2     # 2% chance per write to trigger the interval check
+```
+
+To trigger cleanup manually (e.g. from a cron job or CLI script):
+
+```php
+$deleted = \Ace\Cache::prune(force: true);
+```
+
+To switch to **Redis** later (requires `ext-redis`), update `.env` — no application code changes needed:
+
+```env
+CACHE_DRIVER=redis
+REDIS_HOST=127.0.0.1
+REDIS_PORT=6379
+REDIS_PASSWORD=
+REDIS_DB=0
+CACHE_PREFIX=ace_cache:
+```

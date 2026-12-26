@@ -12,6 +12,9 @@ class Database
     protected static array $connections = [];
     protected array $tableColumnsCache = [];
     protected array|false|null $fileSchemaCache = null;
+    /** @var array<string, \PDOStatement> Per-connection prepared statement cache */
+    protected array $statementCache = [];
+    protected int $statementCacheLimit = 128;
 
     /**
      * Persistent schema cache file path.
@@ -23,12 +26,12 @@ class Database
     }
 
     /**
-     * Whether cross-request schema caching is enabled (defaults on in production).
+     * Whether cross-request schema caching is enabled (defaults on outside testing).
      */
     protected function schemaCacheEnabled(): bool
     {
         $env = strtolower((string) ($_ENV['APP_ENV'] ?? 'production'));
-        $default = $env === 'production';
+        $default = $env !== 'testing';
         $value = $_ENV['DB_SCHEMA_CACHE'] ?? null;
         return $value === null ? $default : filter_var($value, FILTER_VALIDATE_BOOLEAN);
     }
@@ -98,6 +101,10 @@ class Database
             return;
         }
 
+        $persistent = isset($config['persistent'])
+            ? (bool) $config['persistent']
+            : (isset($_ENV['DB_PERSISTENT']) ? filter_var($_ENV['DB_PERSISTENT'], FILTER_VALIDATE_BOOLEAN) : true);
+
         // PostgreSQL support
         if ($driver === 'pgsql' || $driver === 'postgres' || $driver === 'postgresql') {
             $host = $config['host'] ?? '127.0.0.1';
@@ -110,6 +117,7 @@ class Database
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                 PDO::ATTR_EMULATE_PREPARES => false,
+                PDO::ATTR_PERSISTENT => $persistent,
             ]);
             return;
         }
@@ -122,13 +130,15 @@ class Database
         $password = $config['password'] ?? '';
 
         $dsn = "mysql:host=$host;port=$port;dbname=$dbName;charset=utf8mb4";
+        $options = [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_PERSISTENT => $persistent,
+        ];
 
         try {
-            $this->pdo = new PDO($dsn, $username, $password, [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ]);
+            $this->pdo = new PDO($dsn, $username, $password, $options);
         } catch (Exception $e) {
             // Check for code 1049 (Unknown database) to auto-create
             if (str_contains($e->getMessage(), 'Unknown database') || $e->getCode() == 1049) {
@@ -141,11 +151,7 @@ class Database
                     $tempPdo->exec("CREATE DATABASE IF NOT EXISTS `$safeDbName` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
                     
                     // Re-attempt connecting with dbName
-                    $this->pdo = new PDO($dsn, $username, $password, [
-                        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                        PDO::ATTR_EMULATE_PREPARES => false,
-                    ]);
+                    $this->pdo = new PDO($dsn, $username, $password, $options);
                 } catch (Exception $subEx) {
                     throw new Exception("Database Connection Failed (could not auto-create database): " . $subEx->getMessage(), 500);
                 }
@@ -175,11 +181,28 @@ class Database
     }
 
     /**
-     * Helper to prepare PDO statement
+     * Helper to prepare PDO statement (cached per SQL string on this connection).
      */
     public function prepare(string $sql): \PDOStatement
     {
-        return $this->pdo->prepare($sql);
+        if (isset($this->statementCache[$sql])) {
+            return $this->statementCache[$sql];
+        }
+
+        $statement = $this->pdo->prepare($sql);
+        if (count($this->statementCache) >= $this->statementCacheLimit) {
+            array_shift($this->statementCache);
+        }
+        $this->statementCache[$sql] = $statement;
+        return $statement;
+    }
+
+    /**
+     * Clear cached prepared statements on this connection.
+     */
+    public function clearStatementCache(): void
+    {
+        $this->statementCache = [];
     }
 
     /**
@@ -283,7 +306,7 @@ class Database
     public static function connection(?string $name = null): ?Database
     {
         if ($name === null || $name === 'default') {
-            $appDb = isset(Application::$app) ? Application::$app->db : null;
+            $appDb = isset(Application::$app) ? Application::$app->getDb() : null;
             return $appDb ?? (static::$connections['default'] ?? null);
         }
 
@@ -379,8 +402,8 @@ class Database
             }
 
             return $columns;
-        } catch (Exception $e) {
-            // Table might not exist yet
+        } catch (\Throwable $e) {
+            // Table might not exist yet or connection stub may not initialize PDO
             return [];
         }
     }

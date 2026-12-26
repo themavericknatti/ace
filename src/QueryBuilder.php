@@ -30,6 +30,7 @@ class QueryBuilder
     protected ?string $connection = null;
     protected array $eagerLoads = [];
     protected bool $distinct = false;
+    protected bool $withTimestamps = false;
     protected ?string $tableAlias = null;
     protected bool $allowFullTableMutations = false;
     protected int $subQueryCounter = 0;
@@ -1027,11 +1028,78 @@ class QueryBuilder
     }
 
     /**
+     * Include created_at and updated_at columns in default SELECT queries.
+     */
+    public function withTimestamps(bool $include = true): self
+    {
+        $this->withTimestamps = $include;
+        return $this;
+    }
+
+    /**
+     * Explicitly exclude created_at and updated_at columns from default SELECT queries.
+     */
+    public function withoutTimestamps(): self
+    {
+        $this->withTimestamps = false;
+        return $this;
+    }
+
+    /**
+     * Resolve the SELECT clause, skipping timestamp columns by default when safe.
+     */
+    protected function resolveSelectClause(): string
+    {
+        if ($this->select !== '*' || $this->withTimestamps || !empty($this->joins)) {
+            return $this->select;
+        }
+
+        $modelClass = $this->modelClass;
+        $createdAt = defined("{$modelClass}::CREATED_AT") ? $modelClass::CREATED_AT : 'created_at';
+        $updatedAt = defined("{$modelClass}::UPDATED_AT") ? $modelClass::UPDATED_AT : 'updated_at';
+        $skip = [$createdAt, $updatedAt];
+
+        $columns = [];
+        $dummy = new $modelClass();
+        if (method_exists($dummy, 'attributes')) {
+            $columns = $dummy->attributes();
+        }
+        if (empty($columns) && method_exists($modelClass, 'schemaColumnNames')) {
+            $columns = $modelClass::schemaColumnNames();
+        }
+        if (empty($columns)) {
+            $db = $this->getDatabase();
+            if ($db) {
+                $columns = $db->getTableColumns($this->table);
+            }
+        }
+
+        if (empty($columns)) {
+            return $this->select;
+        }
+
+        $filtered = array_values(array_filter(
+            $columns,
+            static fn(string $col): bool => !in_array($col, $skip, true)
+        ));
+
+        if (empty($filtered) || count($filtered) === count($columns)) {
+            return $this->select;
+        }
+
+        $driver = $this->getDatabase()?->getDriver() ?? 'mysql';
+        return implode(', ', array_map(
+            static fn(string $col): string => Database::quoteIdentifier($col, $driver),
+            $filtered
+        ));
+    }
+
+    /**
      * Build the raw SELECT SQL statement.
      */
     public function toSql(): string
     {
-        $sql = $this->buildSelectSql($this->select);
+        $sql = $this->buildSelectSql($this->resolveSelectClause());
         $sql .= $this->compileOrderLimitOffset();
 
         $lockClause = $this->compileLockClause();
@@ -1313,6 +1381,36 @@ class QueryBuilder
         }
 
         return $models;
+    }
+
+    /**
+     * Execute the query and return plain associative arrays (skips Model hydration).
+     * Ideal for read-only lists, exports, and high-throughput API endpoints.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getArrays(): array
+    {
+        $db = $this->getDatabase();
+        if (!$db) {
+            return [];
+        }
+
+        $statement = $db->prepare($this->toSql());
+        $this->bindQueryParams($statement, $this->params);
+
+        $statement->execute();
+        return $statement->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Alias for getArrays() — fast, unhydrated associative row arrays.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function raw(): array
+    {
+        return $this->getArrays();
     }
 
     /**

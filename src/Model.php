@@ -730,9 +730,9 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
             $driver = $db->getDriver();
             $qt = Database::quoteIdentifier($tableName, $driver);
             $qpk = Database::quoteIdentifier($primaryKey, $driver);
-            $stmtExists = $db->prepare("SELECT COUNT(*) FROM {$qt} WHERE {$qpk} = :pk_val");
+            $stmtExists = $db->prepare("SELECT 1 FROM {$qt} WHERE {$qpk} = :pk_val LIMIT 1");
             $stmtExists->execute([':pk_val' => $pkValue]);
-            if ((int)$stmtExists->fetchColumn() === 0) {
+            if ($stmtExists->fetchColumn() === false) {
                 $isInsert = true;
             }
         }
@@ -754,7 +754,7 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
                 continue; // Skip primary key on insert
             }
             if (array_key_exists($column, $this->attributes)) {
-                if ($isInsert || $this->isDirty($column) || in_array($column, [static::CREATED_AT, static::UPDATED_AT], true)) {
+                if ($isInsert || $this->isDirty($column) || $column === static::UPDATED_AT) {
                     $saveData[$column] = $this->prepareCastForStorage($column, $this->attributes[$column]);
                 }
             }
@@ -818,6 +818,98 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
         }
 
         return false;
+    }
+
+    /**
+     * Batch-insert multiple rows using multi-row INSERT statements inside a transaction.
+     * Much faster than calling create()/save() in a loop.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @param int $chunkSize Maximum rows per INSERT statement
+     * @return int Total number of inserted rows
+     */
+    public static function insertMany(array $rows, int $chunkSize = 500): int
+    {
+        if (empty($rows)) {
+            return 0;
+        }
+
+        $model = new static();
+        $db = Database::connection($model->connection);
+        if (!$db) {
+            return 0;
+        }
+
+        $tableName = $model->getTable();
+        $driver = $db->getDriver();
+        $qt = Database::quoteIdentifier($tableName, $driver);
+
+        $tableColumns = $model->attributes();
+        if (empty($tableColumns)) {
+            $tableColumns = static::schemaColumnNames();
+        }
+        if (empty($tableColumns)) {
+            $tableColumns = $db->getTableColumns($tableName);
+        }
+
+        $now = date('Y-m-d H:i:s');
+        $hasCreatedAt = $model->timestamps && in_array(static::CREATED_AT, $tableColumns, true);
+        $hasUpdatedAt = $model->timestamps && in_array(static::UPDATED_AT, $tableColumns, true);
+
+        $preparedRows = [];
+        $allFields = [];
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $filtered = Guard::filterMassAssignment($row, $model->fillable, $model->guarded);
+            if ($hasCreatedAt && !array_key_exists(static::CREATED_AT, $filtered)) {
+                $filtered[static::CREATED_AT] = $now;
+            }
+            if ($hasUpdatedAt && !array_key_exists(static::UPDATED_AT, $filtered)) {
+                $filtered[static::UPDATED_AT] = $now;
+            }
+            if (!empty($tableColumns)) {
+                $filtered = array_intersect_key($filtered, array_flip($tableColumns));
+            }
+            if ($model->inputGuarded) {
+                $filtered = Guard::sanitizeAttributes($filtered, $model->rawFields);
+            }
+            foreach ($filtered as $col => $val) {
+                $filtered[$col] = $model->prepareCastForStorage($col, $val);
+                $allFields[$col] = true;
+            }
+            if (!empty($filtered)) {
+                $preparedRows[] = $filtered;
+            }
+        }
+
+        if (empty($preparedRows) || empty($allFields)) {
+            return 0;
+        }
+
+        $fields = array_keys($allFields);
+        $quotedFields = implode(',', array_map(fn($f) => Database::quoteIdentifier($f, $driver), $fields));
+        $rowPlaceholder = '(' . implode(',', array_fill(0, count($fields), '?')) . ')';
+        $safeChunk = max(1, $chunkSize);
+
+        return (int) $db->transaction(function () use ($db, $qt, $quotedFields, $rowPlaceholder, $fields, $preparedRows, $safeChunk): int {
+            $inserted = 0;
+            foreach (array_chunk($preparedRows, $safeChunk) as $chunk) {
+                $valuesSql = implode(',', array_fill(0, count($chunk), $rowPlaceholder));
+                $sql = "INSERT INTO {$qt} ({$quotedFields}) VALUES {$valuesSql}";
+                $params = [];
+                foreach ($chunk as $row) {
+                    foreach ($fields as $field) {
+                        $params[] = $row[$field] ?? null;
+                    }
+                }
+                $statement = $db->prepare($sql);
+                $statement->execute($params);
+                $inserted += $statement->rowCount();
+            }
+            return $inserted;
+        });
     }
 
     /**

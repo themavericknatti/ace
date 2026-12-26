@@ -20,21 +20,26 @@ class Application
     public View $view;
     public TemplateManager $templates;
     public ?Database $db = null;
+    protected array $dbConfig = [];
+    protected bool $lazyDb = false;
     public ?Model $user = null;
     public array $config = [];
     public Container $container;
     public string $requestId;
+    private static array $settingsFileCache = [];
     private mixed $previousExceptionHandler = null;
     private mixed $previousErrorHandler = null;
     private bool $errorHandlersRegistered = false;
 
-    public function __construct(string $rootDir, array $config = [])
+    public function __construct(string $rootDir, array $config = [], bool $configLoaded = false)
     {
         self::$ROOT_DIR = $rootDir;
         self::$app = $this;
 
-        // Merge config/*.php defaults with explicitly passed config (passed values win).
-        $this->config = array_replace_recursive(Config::load($rootDir), $config);
+        // Avoid calling Config::load() twice when caller (e.g. public/index.php) already loaded it.
+        $this->config = $configLoaded
+            ? $config
+            : array_replace_recursive(Config::load($rootDir), $config);
 
         // Initialize authorization policies from config (Gate starts clean per app boot).
         Gate::reset();
@@ -73,13 +78,19 @@ class Application
             Logger::setRequestId(null);
         }
 
-        // Set system default timezone (settings.json overrides config/app.php)
+        // Set system default timezone (settings.json overrides config/app.php, cached by mtime)
         $timezone = $this->config['timezone'] ?? 'UTC';
         $settingsFile = $rootDir . '/config/settings.json';
-        if (file_exists($settingsFile)) {
-            $settingsData = json_decode(file_get_contents($settingsFile), true);
-            if (!empty($settingsData['timezone'])) {
-                $timezone = $settingsData['timezone'];
+        if (is_file($settingsFile)) {
+            $mtime = @filemtime($settingsFile) ?: 0;
+            $cached = self::$settingsFileCache[$settingsFile] ?? null;
+            if ($cached === null || $cached['mtime'] !== $mtime) {
+                $decoded = json_decode((string) @file_get_contents($settingsFile), true);
+                $cached = ['mtime' => $mtime, 'data' => is_array($decoded) ? $decoded : []];
+                self::$settingsFileCache[$settingsFile] = $cached;
+            }
+            if (!empty($cached['data']['timezone'])) {
+                $timezone = $cached['data']['timezone'];
             }
         }
         date_default_timezone_set($timezone);
@@ -97,14 +108,17 @@ class Application
         $requestPath = $this->request->getPath();
         $this->isApiRequest = $requestPath === '/api' || str_starts_with($requestPath, '/api/');
         // API requests are stateless — avoid starting a PHP session/cookie.
-        $this->session = new Session(!$this->isApiRequest);
+        $sessionLazy = array_key_exists('session_lazy', $this->config)
+            ? (bool) $this->config['session_lazy']
+            : null;
+        $this->session = new Session(!$this->isApiRequest, $sessionLazy);
         $this->view = new View(self::$ROOT_DIR . '/views', self::$ROOT_DIR . '/storage/views', $this->templates);
         $this->router = new Router($this->request, $this->response);
         $this->controller = new Controller($this->request, $this->response);
 
 
-        // Database connection if configured
-        $dbConfig = $this->config['db'] ?? [
+        // Database connection if configured (set DB_LAZY=true / 'lazy' => true to connect on first use via $app->getDb())
+        $this->dbConfig = $this->config['db'] ?? [
             'host' => $_ENV['DB_HOST'] ?? '127.0.0.1',
             'port' => $_ENV['DB_PORT'] ?? '3306',
             'database' => $_ENV['DB_NAME'] ?? '',
@@ -112,8 +126,12 @@ class Application
             'password' => $_ENV['DB_PASS'] ?? '',
         ];
 
-        if (!empty($dbConfig['database'])) {
-            $this->db = new Database($dbConfig);
+        $this->lazyDb = isset($this->dbConfig['lazy'])
+            ? (bool) $this->dbConfig['lazy']
+            : filter_var($_ENV['DB_LAZY'] ?? 'false', FILTER_VALIDATE_BOOLEAN);
+
+        if (!$this->lazyDb && !empty($this->dbConfig['database'])) {
+            $this->db = new Database($this->dbConfig);
         }
 
         // Register core singletons in the container
@@ -148,6 +166,17 @@ class Application
                 $this->loginFromRememberMeCookie($userClass);
             }
         }
+    }
+
+    /**
+     * Resolve the Database connection lazily (creates it on first call when DB_LAZY=true).
+     */
+    public function getDb(): ?Database
+    {
+        if ($this->db === null && $this->lazyDb && !empty($this->dbConfig['database'])) {
+            $this->db = new Database($this->dbConfig);
+        }
+        return $this->db;
     }
 
     /**
@@ -507,7 +536,8 @@ class Application
      */
     private function createRememberMeToken(int|string $userId): void
     {
-        if (!$this->db) {
+        $db = $this->getDb();
+        if (!$db) {
             return;
         }
 
@@ -516,7 +546,7 @@ class Application
         $expires = time() + (30 * 24 * 60 * 60); // 30 days
         $expiresAt = date('Y-m-d H:i:s', $expires);
 
-        $stmt = $this->db->prepare("
+        $stmt = $db->prepare("
             INSERT INTO remember_tokens (user_id, token_hash, expires_at)
             VALUES (:user_id, :token_hash, :expires_at)
         ");
@@ -548,7 +578,8 @@ class Application
     private function loginFromRememberMeCookie(string $userClass): void
     {
         $cookie = $_COOKIE['remember_me'] ?? null;
-        if (!$cookie || !$this->db) {
+        $db = $this->getDb();
+        if (!$cookie || !$db) {
             return;
         }
 
@@ -562,7 +593,7 @@ class Application
         $tokenHash = hash('sha256', $token);
 
         // Find token in db
-        $stmt = $this->db->prepare("
+        $stmt = $db->prepare("
             SELECT * FROM remember_tokens
             WHERE user_id = :user_id AND token_hash = :token_hash
             LIMIT 1

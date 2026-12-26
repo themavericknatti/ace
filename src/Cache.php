@@ -10,6 +10,12 @@ namespace Ace;
 class Cache
 {
     private static ?string $path = null;
+    private static string $driver = 'file';
+    private static array $redisConfig = [];
+    private static ?object $redis = null;
+    private static int $maxFiles = 1000;
+    private static int $gcInterval = 300;
+    private static int $gcProbability = 2;
     /** @var array<string, array{0: int, 1: mixed}> */
     private static array $memory = [];
 
@@ -18,6 +24,10 @@ class Cache
      */
     public static function configure(array $config): void
     {
+        if (isset($config['driver']) && is_string($config['driver'])) {
+            $driver = strtolower(trim($config['driver']));
+            self::$driver = $driver === 'redis' ? 'redis' : 'file';
+        }
         if (isset($config['path']) && is_string($config['path']) && $config['path'] !== '') {
             $path = $config['path'];
             if (!str_starts_with($path, '/') && !preg_match('/^[A-Za-z]:[\\\\\\/]/', $path)) {
@@ -26,7 +36,65 @@ class Cache
             }
             self::$path = rtrim($path, '/\\');
         }
+        if (isset($config['max_files'])) {
+            self::$maxFiles = max(50, (int) $config['max_files']);
+        }
+        if (isset($config['gc_interval'])) {
+            self::$gcInterval = max(10, (int) $config['gc_interval']);
+        }
+        if (isset($config['gc_probability'])) {
+            self::$gcProbability = max(0, min(100, (int) $config['gc_probability']));
+        }
+        if (isset($config['redis']) && is_array($config['redis'])) {
+            self::$redisConfig = $config['redis'];
+        }
+        self::$redis = null;
         self::$memory = [];
+    }
+
+    /**
+     * Get the active cache driver ('file' or 'redis').
+     */
+    public static function getDriver(): string
+    {
+        return self::$driver;
+    }
+
+    /**
+     * Connect to Redis lazily (requires ext-redis).
+     */
+    protected static function redis(): object
+    {
+        if (self::$redis !== null) {
+            return self::$redis;
+        }
+        if (!class_exists(\Redis::class)) {
+            throw new \RuntimeException('Redis extension (ext-redis) is required when CACHE_DRIVER=redis.');
+        }
+
+        $client = new \Redis();
+        $host = (string) (self::$redisConfig['host'] ?? '127.0.0.1');
+        $port = (int) (self::$redisConfig['port'] ?? 6379);
+        $timeout = (float) (self::$redisConfig['timeout'] ?? 1.5);
+        $client->pconnect($host, $port, $timeout);
+
+        $password = self::$redisConfig['password'] ?? null;
+        if (is_string($password) && $password !== '') {
+            $client->auth($password);
+        }
+        $db = (int) (self::$redisConfig['database'] ?? 0);
+        if ($db > 0) {
+            $client->select($db);
+        }
+
+        self::$redis = $client;
+        return $client;
+    }
+
+    protected static function redisKey(string $key): string
+    {
+        $prefix = (string) (self::$redisConfig['prefix'] ?? 'ace_cache:');
+        return $prefix . $key;
     }
 
     /**
@@ -78,6 +146,16 @@ class Cache
             unset(self::$memory[$memoryKey]);
         }
 
+        if (self::$driver === 'redis') {
+            $raw = self::redis()->get(self::redisKey($key));
+            if ($raw === false || $raw === null) {
+                return $default;
+            }
+            $value = @unserialize((string) $raw);
+            self::$memory[$memoryKey] = [0, $value];
+            return $value;
+        }
+
         $file = self::fileFor($key);
         if (!is_file($file)) {
             return $default;
@@ -111,6 +189,18 @@ class Cache
 
     public static function put(string $key, mixed $value, int $ttlSeconds = 0): bool
     {
+        if (self::$driver === 'redis') {
+            $redisKey = self::redisKey($key);
+            $payload = serialize($value);
+            $ok = $ttlSeconds > 0
+                ? (bool) self::redis()->setex($redisKey, $ttlSeconds, $payload)
+                : (bool) self::redis()->set($redisKey, $payload);
+            if ($ok) {
+                self::$memory[self::memoryKey($key)] = [$ttlSeconds > 0 ? time() + $ttlSeconds : 0, $value];
+            }
+            return $ok;
+        }
+
         self::ensureDirectory();
         $expiresAt = $ttlSeconds > 0 ? time() + $ttlSeconds : 0;
         $file = self::fileFor($key);
@@ -126,7 +216,97 @@ class Cache
         }
 
         self::$memory[self::memoryKey($key)] = [$expiresAt, $value];
+        self::maybePrune();
         return true;
+    }
+
+    /**
+     * Probabilistically trigger bounded self-cleaning of the file cache.
+     */
+    protected static function maybePrune(): void
+    {
+        if (self::$driver !== 'file' || self::$gcProbability <= 0) {
+            return;
+        }
+        if (mt_rand(1, 100) > self::$gcProbability) {
+            return;
+        }
+        self::prune(false);
+    }
+
+    /**
+     * Remove expired file cache entries, stale temp files, and oldest entries when over max_files.
+     * Rate-limited by a marker file unless $force is true.
+     *
+     * @return int Number of files deleted
+     */
+    public static function prune(bool $force = false): int
+    {
+        if (self::$driver !== 'file') {
+            return 0;
+        }
+
+        $dir = self::directory();
+        if (!is_dir($dir)) {
+            return 0;
+        }
+
+        $now = time();
+        $marker = $dir . '/.ace_gc_marker';
+        if (!$force && is_file($marker) && ($now - (int) @filemtime($marker)) < self::$gcInterval) {
+            return 0;
+        }
+        @touch($marker);
+
+        $deleted = 0;
+
+        // 1. Remove orphaned temp files older than 60s
+        foreach (glob($dir . '/ace_cache_*.tmp') ?: [] as $tmpFile) {
+            if (is_file($tmpFile) && ($now - (int) @filemtime($tmpFile)) > 60 && @unlink($tmpFile)) {
+                $deleted++;
+            }
+        }
+
+        // 2. Remove expired cache files and collect active ones
+        $active = [];
+        foreach (glob($dir . '/ace_cache_*.cache') ?: [] as $file) {
+            if (!is_file($file)) {
+                continue;
+            }
+            $raw = @file_get_contents($file);
+            $payload = $raw !== false ? @unserialize($raw) : false;
+            if (!is_array($payload) || !array_key_exists('expires_at', $payload)) {
+                if (@unlink($file)) {
+                    $deleted++;
+                }
+                continue;
+            }
+            if ($payload['expires_at'] !== 0 && $payload['expires_at'] < $now) {
+                if (@unlink($file)) {
+                    $deleted++;
+                }
+                continue;
+            }
+            $active[$file] = (int) @filemtime($file);
+        }
+
+        // 3. Evict oldest active entries down to 80% of maxFiles to keep directory scans fast
+        if (count($active) > self::$maxFiles) {
+            asort($active);
+            $target = (int) floor(self::$maxFiles * 0.8);
+            $toDelete = count($active) - $target;
+            foreach (array_keys($active) as $oldFile) {
+                if ($toDelete <= 0) {
+                    break;
+                }
+                if (@unlink($oldFile)) {
+                    $deleted++;
+                }
+                $toDelete--;
+            }
+        }
+
+        return $deleted;
     }
 
     public static function remember(string $key, int $ttlSeconds, callable $callback): mixed
@@ -145,6 +325,9 @@ class Cache
     public static function forget(string $key): bool
     {
         unset(self::$memory[self::memoryKey($key)]);
+        if (self::$driver === 'redis') {
+            return (bool) self::redis()->del(self::redisKey($key));
+        }
         $file = self::fileFor($key);
         return is_file($file) ? @unlink($file) : true;
     }
@@ -152,6 +335,15 @@ class Cache
     public static function flush(): bool
     {
         self::$memory = [];
+        if (self::$driver === 'redis') {
+            $client = self::redis();
+            $prefix = (string) (self::$redisConfig['prefix'] ?? 'ace_cache:');
+            $keys = $client->keys($prefix . '*');
+            if (is_array($keys) && !empty($keys)) {
+                $client->del($keys);
+            }
+            return true;
+        }
         $files = array_merge(
             glob(self::directory() . '/ace_cache_*.cache') ?: [],
             glob(self::directory() . '/ace_tags_*.json') ?: []

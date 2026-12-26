@@ -55,6 +55,27 @@ class HealthCheck
     }
 
     /**
+     * Inspect OPcache and JIT settings (PHP cannot force-enable these at runtime; set them in php.ini).
+     *
+     * @return array{enabled: bool, validate_timestamps: bool, jit: string, recommended_ok: bool}
+     */
+    public static function opcacheStatus(): array
+    {
+        $enabled = function_exists('opcache_get_status')
+            && filter_var(ini_get('opcache.enable'), FILTER_VALIDATE_BOOLEAN);
+        $validateTimestamps = filter_var(ini_get('opcache.validate_timestamps'), FILTER_VALIDATE_BOOLEAN);
+        $jit = (string) (ini_get('opcache.jit') ?: 'off');
+        $jitEnabled = !in_array(strtolower($jit), ['', '0', 'off', 'disable'], true);
+
+        return [
+            'enabled' => $enabled,
+            'validate_timestamps' => $validateTimestamps,
+            'jit' => $jit,
+            'recommended_ok' => $enabled && !$validateTimestamps && $jitEnabled,
+        ];
+    }
+
+    /**
      * @param array<int, array{name: string, ok: bool, detail: string}> $checks
      */
     public static function ok(array $checks): bool

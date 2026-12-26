@@ -13,11 +13,37 @@ class Session
     protected const CSRF_TOKEN_LIFETIME = 7200;
 
     protected bool $sessionStarted = false;
+    protected bool $shouldStartSession = true;
+    protected bool $flashMarked = false;
 
-    public function __construct(bool $startSession = true)
+    public function __construct(bool $startSession = true, ?bool $lazy = null)
     {
-        if (php_sapi_name() !== 'cli' && $startSession) {
-            // Harden session cookie settings BEFORE session_start()
+        $this->shouldStartSession = $startSession;
+        $isLazy = $lazy ?? filter_var($_ENV['SESSION_LAZY'] ?? 'false', FILTER_VALIDATE_BOOLEAN);
+
+        if (!isset($_SESSION)) {
+            $_SESSION = [];
+        }
+
+        // On web routes, auto-start by default so both $app->session and raw $_SESSION work.
+        // API routes pass $startSession = false and remain stateless.
+        // Set SESSION_LAZY=true to defer session_start() until first Session method call.
+        if ($startSession && !$isLazy) {
+            $this->ensureStarted();
+        }
+    }
+
+    /**
+     * Start the PHP session lazily on first real read/write.
+     * Avoids session file locks and cookies on routes that never use session data.
+     */
+    protected function ensureStarted(): void
+    {
+        if ($this->sessionStarted) {
+            return;
+        }
+
+        if ($this->shouldStartSession && php_sapi_name() !== 'cli' && !headers_sent()) {
             if (session_status() === PHP_SESSION_NONE) {
                 // Set secure session cookie parameters
                 session_set_cookie_params([
@@ -42,12 +68,14 @@ class Session
             $_SESSION = [];
         }
 
-        // Retrieve flash messages and mark them to be removed
-        $flashMessages = $_SESSION[self::FLASH_KEY] ?? [];
-        foreach ($flashMessages as $key => &$flashMessage) {
-            $flashMessage['remove'] = true;
+        if (!$this->flashMarked) {
+            $this->flashMarked = true;
+            $flashMessages = $_SESSION[self::FLASH_KEY] ?? [];
+            foreach ($flashMessages as $key => &$flashMessage) {
+                $flashMessage['remove'] = true;
+            }
+            $_SESSION[self::FLASH_KEY] = $flashMessages;
         }
-        $_SESSION[self::FLASH_KEY] = $flashMessages;
     }
 
     /**
@@ -63,6 +91,7 @@ class Session
      */
     public function regenerateId(): void
     {
+        $this->ensureStarted();
         if ($this->sessionStarted && session_status() === PHP_SESSION_ACTIVE) {
             session_regenerate_id(true);
         }
@@ -73,6 +102,7 @@ class Session
      */
     public function setFlash(string $key, mixed $value): void
     {
+        $this->ensureStarted();
         $_SESSION[self::FLASH_KEY][$key] = [
             'remove' => false,
             'value' => $value
@@ -84,6 +114,7 @@ class Session
      */
     public function getFlash(string $key): mixed
     {
+        $this->ensureStarted();
         return $_SESSION[self::FLASH_KEY][$key]['value'] ?? false;
     }
 
@@ -92,6 +123,7 @@ class Session
      */
     public function set(string $key, mixed $value): void
     {
+        $this->ensureStarted();
         $_SESSION[$key] = $value;
     }
 
@@ -100,6 +132,7 @@ class Session
      */
     public function get(string $key): mixed
     {
+        $this->ensureStarted();
         return $_SESSION[$key] ?? null;
     }
 
@@ -108,6 +141,7 @@ class Session
      */
     public function remove(string $key): void
     {
+        $this->ensureStarted();
         unset($_SESSION[$key]);
     }
 
@@ -116,6 +150,7 @@ class Session
      */
     public function has(string $key): bool
     {
+        $this->ensureStarted();
         return isset($_SESSION[$key]);
     }
 
@@ -212,6 +247,9 @@ class Session
      */
     public function destroy(): void
     {
+        if (!$this->sessionStarted && $this->shouldStartSession && isset($_COOKIE['ACE_SESSION'])) {
+            $this->ensureStarted();
+        }
         $_SESSION = [];
 
         if (ini_get('session.use_cookies') && session_status() === PHP_SESSION_ACTIVE) {
