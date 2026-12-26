@@ -1,0 +1,72 @@
+<?php
+
+namespace Tests\Unit;
+
+use Ace\Ui\SpeedTracker;
+use PHPUnit\Framework\TestCase;
+
+class SpeedTrackerTest extends TestCase
+{
+    public function testRenderUsesShadowDomAndMascotMoods(): void
+    {
+        $fast = SpeedTracker::render(42.5, 'get', '/dashboard', 10 * 1048576);
+        $this->assertStringContainsString('attachShadow', $fast);
+        $this->assertStringContainsString('data-ace-speed-tracker', $fast);
+        $this->assertStringContainsString('data-mood=\"happy\"', $fast);
+        $this->assertStringContainsString('Blazing! 42.5 ms', $fast);
+        $this->assertStringContainsString('10.0 MB', $fast);
+
+        $medium = SpeedTracker::render(420.0, 'post', '/users');
+        $this->assertStringContainsString('data-mood=\"curious\"', $medium);
+        $this->assertStringContainsString('Warming up: 420.0 ms', $medium);
+
+        $slow = SpeedTracker::render(912.3, 'get', '/reports');
+        $this->assertStringContainsString('data-mood=\"error\"', $slow);
+        $this->assertStringContainsString('Slow load: 912.3 ms', $slow);
+    }
+
+    public function testInjectPlacesTrackerBeforeClosingBodyTag(): void
+    {
+        $html = '<html><body><h1>Hello</h1></body></html>';
+        $output = SpeedTracker::inject($html, 12.34, 'GET', '/');
+
+        $trackerPos = strpos($output, 'data-ace-speed-tracker');
+        $bodyClosePos = strpos($output, '</body>');
+
+        $this->assertNotFalse($trackerPos);
+        $this->assertNotFalse($bodyClosePos);
+        $this->assertLessThan($bodyClosePos, $trackerPos);
+    }
+
+    public function testRenderEscapesPathAndMethod(): void
+    {
+        $output = SpeedTracker::render(5.0, 'GET', '/search?q=<script>alert(1)</script>');
+        $this->assertStringNotContainsString('<script>alert(1)</script>', $output);
+        $this->assertStringContainsString('\\u0026lt;script\\u0026gt;', $output);
+    }
+
+    public function testShouldInjectReturnsFalseInCli(): void
+    {
+        $this->assertFalse(SpeedTracker::shouldInject('<html><body>hi</body></html>', 'development', false));
+    }
+
+    public function testRenderIncludesInteractiveInsightsPanelAndTips(): void
+    {
+        $output = SpeedTracker::render(820.0, 'GET', '/orders', null, [
+            'env' => 'development',
+            'status' => 200,
+            'cache' => 'file',
+            'db' => 'mysql',
+            'session' => 'active',
+            'opcache' => false,
+            'request_id' => 'abcdef1234567890',
+        ]);
+
+        $this->assertStringContainsString('data-ace-st-panel', $output);
+        $this->assertStringContainsString('Page Insights', $output);
+        $this->assertStringContainsString('Click Spark for details', $output);
+        $this->assertStringContainsString('Slow response', $output);
+        $this->assertStringContainsString('Enable OPcache', $output);
+        $this->assertStringContainsString('abcdef123456', $output);
+    }
+}

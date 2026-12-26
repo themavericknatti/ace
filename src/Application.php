@@ -30,9 +30,11 @@ class Application
     private mixed $previousExceptionHandler = null;
     private mixed $previousErrorHandler = null;
     private bool $errorHandlersRegistered = false;
+    private int $startTime = 0;
 
     public function __construct(string $rootDir, array $config = [], bool $configLoaded = false)
     {
+        $this->startTime = defined('ACE_START_TIME') ? (int) ACE_START_TIME : hrtime(true);
         self::$ROOT_DIR = $rootDir;
         self::$app = $this;
 
@@ -426,7 +428,28 @@ class Application
                     }
                     echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 } elseif ($result !== null) {
-                    echo $result;
+                    $output = (string) $result;
+                    $env = (string) ($this->config['env'] ?? $_ENV['APP_ENV'] ?? 'production');
+                    $trackerEnabled = filter_var($this->config['speed_tracker'] ?? ($_ENV['SPEED_TRACKER_ENABLED'] ?? 'true'), FILTER_VALIDATE_BOOLEAN);
+                    if ($trackerEnabled && \Ace\Ui\SpeedTracker::shouldInject($output, $env, $this->isApiRequest)) {
+                        $durationMs = (hrtime(true) - $this->startTime) / 1_000_000;
+                        $opcache = HealthCheck::opcacheStatus();
+                        $dbInfo = $this->db !== null
+                            ? ($this->db->getDriver() . ($this->lazyDb ? ' (lazy)' : ''))
+                            : ($this->lazyDb ? 'lazy (unopened)' : 'none');
+                        $sessionInfo = $this->session->isStarted() ? 'active' : 'not started';
+                        $output = \Ace\Ui\SpeedTracker::inject($output, $durationMs, $this->request->method(), $path, [
+                            'env' => $env,
+                            'status' => http_response_code() ?: 200,
+                            'php' => PHP_VERSION,
+                            'opcache' => $opcache['enabled'],
+                            'cache' => Cache::getDriver(),
+                            'db' => $dbInfo,
+                            'session' => $sessionInfo,
+                            'request_id' => $this->requestId,
+                        ]);
+                    }
+                    echo $output;
                 }
             }
             ob_end_flush();
