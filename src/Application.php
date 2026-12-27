@@ -430,6 +430,12 @@ class Application
                 } elseif ($result !== null) {
                     $output = (string) $result;
                     $env = (string) ($this->config['env'] ?? $_ENV['APP_ENV'] ?? 'production');
+                    if (!$this->isApiRequest && in_array(strtolower($env), ['local', 'development', 'dev'], true)) {
+                        $compileReport = FrameworkCompiler::loadReport(self::$ROOT_DIR);
+                        if (\Ace\Ui\CompilerOverlay::shouldInject($output, $env, $compileReport, $this->isApiRequest)) {
+                            $output = \Ace\Ui\CompilerOverlay::inject($output, $compileReport);
+                        }
+                    }
                     $trackerEnabled = filter_var($this->config['speed_tracker'] ?? ($_ENV['SPEED_TRACKER_ENABLED'] ?? 'true'), FILTER_VALIDATE_BOOLEAN);
                     if ($trackerEnabled && \Ace\Ui\SpeedTracker::shouldInject($output, $env, $this->isApiRequest)) {
                         $durationMs = (hrtime(true) - $this->startTime) / 1_000_000;

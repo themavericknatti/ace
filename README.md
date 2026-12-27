@@ -26,7 +26,9 @@
 - 🔁 **API Idempotency Manager**: Mutation deduplication and duplicate-request protection for modern API backends.
 - 📊 **Reporting-Ready QueryBuilder**: `groupBy`, `having`, aggregates, `pluck`, atomic increments, row-level locking, `whereHas`/`withCount`, subqueries/joins, `chunkById`/`cursor`/`lazy`, and full-table mutation protection.
 - 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, and production config caching.
-- ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, increment support, and tag-based invalidation (`Cache::tags()`).
+- ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, increment support, tag-based invalidation (`Cache::tags()`), bounded self-cleaning (`Cache::prune()`), and drop-in **Redis** switch (`CACHE_DRIVER=redis`).
+- 🏎️ **Built-In Performance Defaults**: Persistent PDO connections, prepared statement caching, cross-request schema cache, `Model::insertMany()`, lean `getArrays()`/`raw()` reads, default timestamp skipping (`->withTimestamps()` to opt in), `DB_LAZY`, smart web/API `Session`, and `HealthCheck::opcacheStatus()`.
+- 🔍 **Framework Compiler & Dev Overlay**: Fast incremental analyzer (`php ace compile`, `--wait`, `--prod`, `compile:watch`) checking syntax, PSR-4, routes, views, models, unused/undefined variables, unreachable code, duplicate keys, and security — paired with isolated Shadow DOM **Compiler Overlay** and **Speed Tracker** widgets featuring **Spark**.
 
 ---
 
@@ -62,7 +64,8 @@ Ace Core organizes framework responsibilities into decoupled, reusable modules u
 | **Storage & Disks** | `Ace\Storage`, `Ace\Storage\LocalStorageDriver` | Driver-based filesystem abstraction with public/local disks and URLs. |
 | **Database & ORM** | `Ace\Database`, `Ace\Model`, `Ace\QueryBuilder`, `Ace\Relations\*`, `Ace\Schema` | PDO abstraction, Soft Deletes, savepoint transactions, relationships, and cross-platform schema blueprints/checks. |
 | **Validation** | `Ace\Validator`, `Ace\FormRequest` | Strict input validation rules, custom error messages, and payload sanitization. |
-| **Presentation** | `Ace\View`, `Ace\ViewData`, `Ace\ViewLoop`, `Ace\HtmlString`, `Ace\ViewLinter`, `Ace\TemplateManager`, `Ace\Ui\*` | Template compilation, layouts/components/stacks, `$loop`, safe escaping, linter, multi-template layer, and the interactive debug/error UI. |
+| **Presentation** | `Ace\View`, `Ace\ViewData`, `Ace\ViewLoop`, `Ace\HtmlString`, `Ace\ViewLinter`, `Ace\TemplateManager`, `Ace\Ui\*` | Template compilation, layouts/components/stacks, `$loop`, safe escaping, linter, multi-template layer, interactive debug/error UI, dev Speed Tracker, and Compiler Overlay. |
+| **Compiler** | `Ace\FrameworkCompiler` | Incremental static analysis for PHP syntax, PSR-4, routes, views, models, variables, and security (`php ace compile` / `compile:watch`). |
 | **Queue & Worker** | `Ace\Queue`, `Ace\QueueWorker`, `Ace\Job` | Asynchronous task queues, worker daemon processing, and failure handling. |
 | **Payments** | `Ace\Payment`, `Ace\Payments\*` | Unified payment driver abstraction for multiple gateways. |
 | **Security & Firewall** | `Ace\Firewall`, `Ace\Middlewares\FirewallMiddleware`, `Ace\Guard`, `Ace\XssSanitizer` | Built-in WAF, CVE-2024-4577 / PHP2Shell armor, IP auto-banning, input & XSS sanitization. |

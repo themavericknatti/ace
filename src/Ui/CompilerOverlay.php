@@ -1,0 +1,194 @@
+<?php
+
+namespace Ace\Ui;
+
+use Ace\FrameworkCompiler;
+
+/**
+ * CompilerOverlay — Renders an isolated Shadow DOM overlay featuring Spark
+ * when the Ace FrameworkCompiler reports errors in development mode.
+ */
+class CompilerOverlay
+{
+    /**
+     * Decide whether the overlay should be injected into the given HTML body.
+     *
+     * @param array<string, mixed>|null $report
+     */
+    public static function shouldInject(string $body, string $env, ?array $report, bool $isApiRequest = false): bool
+    {
+        if ($isApiRequest || PHP_SAPI === 'cli' || !is_array($report)) {
+            return false;
+        }
+
+        $env = strtolower(trim($env));
+        if (!in_array($env, ['local', 'development', 'dev'], true)) {
+            return false;
+        }
+
+        if ((int) ($report['error_count'] ?? 0) <= 0) {
+            return false;
+        }
+
+        if ($body === '' || (!str_contains(strtolower($body), '</body>') && !str_contains(strtolower($body), '<html'))) {
+            return false;
+        }
+
+        if (str_contains($body, 'data-ace-compiler-overlay')) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Inject the overlay markup before </body>.
+     *
+     * @param array<string, mixed> $report
+     */
+    public static function inject(string $body, array $report): string
+    {
+        $snippet = self::render($report);
+        $pos = strripos($body, '</body>');
+        if ($pos !== false) {
+            return substr($body, 0, $pos) . $snippet . substr($body, $pos);
+        }
+        return $body . $snippet;
+    }
+
+    /**
+     * Render the isolated Shadow DOM compiler notification overlay.
+     *
+     * @param array<string, mixed> $report
+     */
+    public static function render(array $report): string
+    {
+        $errorCount = (int) ($report['error_count'] ?? 0);
+        $warningCount = (int) ($report['warning_count'] ?? 0);
+        $checkedAt = (string) ($report['checked_at'] ?? '');
+        $mascotHtml = Mascot::render('error', 78, null);
+
+        $issues = [];
+        foreach ((array) ($report['issues'] ?? []) as $issue) {
+            $sev = strtolower((string) ($issue['severity'] ?? 'error'));
+            $loc = (string) ($issue['file'] ?? '');
+            $line = (int) ($issue['line'] ?? 0);
+            if ($line > 0) {
+                $loc .= ':' . $line;
+            }
+            $issues[] = [
+                'severity' => htmlspecialchars($sev, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'category' => htmlspecialchars(strtoupper((string) ($issue['category'] ?? 'check')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'location' => htmlspecialchars($loc, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'message' => htmlspecialchars((string) ($issue['message'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            ];
+        }
+
+        $title = $errorCount === 1
+            ? 'Spark caught 1 compile error'
+            : "Spark caught {$errorCount} compile errors";
+        $subtitle = $warningCount > 0
+            ? "Plus {$warningCount} warning(s). Run php ace compile to verify after fixing."
+            : 'Fix the issue(s) below and re-run php ace compile (or compile:watch).';
+
+        $payload = json_encode([
+            'mascot' => $mascotHtml,
+            'title' => htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            'subtitle' => htmlspecialchars($subtitle, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            'checkedAt' => htmlspecialchars($checkedAt, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            'issues' => $issues,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
+
+        return <<<HTML
+<div data-ace-compiler-overlay style="all:initial;position:fixed;inset:0;z-index:2147483646;pointer-events:none;"></div>
+<script data-ace-compiler-overlay-script>(function(){
+  var host = document.querySelector('[data-ace-compiler-overlay]');
+  if (!host || !host.attachShadow || host.shadowRoot) return;
+  var data = {$payload};
+  var root = host.attachShadow({ mode: 'open' });
+
+  var style = document.createElement('style');
+  style.textContent = [
+    ':host { all: initial; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }',
+    '.ace-co-backdrop { pointer-events: auto; position: fixed; inset: 0; background: rgba(2,6,23,.72); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 20px; }',
+    '.ace-co-dialog { width: min(760px, 100%); max-height: 82vh; background: #0f172a; color: #f8fafc; border: 1px solid rgba(244,63,94,.45); border-radius: 18px; box-shadow: 0 28px 80px rgba(0,0,0,.6); display: flex; flex-direction: column; overflow: hidden; }',
+    '.ace-co-head { display: flex; align-items: center; gap: 14px; padding: 16px 20px; background: rgba(244,63,94,.12); border-bottom: 1px solid rgba(244,63,94,.25); }',
+    '.ace-co-title { margin: 0; font-size: 18px; font-weight: 800; color: #fda4af; }',
+    '.ace-co-sub { margin: 3px 0 0; font-size: 12.5px; color: #cbd5e1; }',
+    '.ace-co-close { margin-left: auto; border: 0; background: rgba(148,163,184,.16); color: #f8fafc; border-radius: 9px; padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }',
+    '.ace-co-close:hover { background: rgba(244,63,94,.3); }',
+    '.ace-co-body { padding: 14px 20px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }',
+    '.ace-co-item { background: #0b1220; border: 1px solid rgba(148,163,184,.18); border-left: 3px solid #f43f5e; border-radius: 10px; padding: 10px 12px; }',
+    '.ace-co-item.is-warning { border-left-color: #f59e0b; }',
+    '.ace-co-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; font-size: 11px; }',
+    '.ace-co-badge { padding: 1px 7px; border-radius: 999px; font-weight: 700; font-size: 10px; text-transform: uppercase; background: rgba(244,63,94,.2); color: #fda4af; }',
+    '.ace-co-item.is-warning .ace-co-badge { background: rgba(245,158,11,.2); color: #fcd34d; }',
+    '.ace-co-cat { color: #94a3b8; font-weight: 600; }',
+    '.ace-co-loc { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #e2e8f0; }',
+    '.ace-co-msg { font-size: 13px; color: #f8fafc; line-height: 1.45; }',
+    '.ace-co-foot { padding: 10px 20px; border-top: 1px solid rgba(148,163,184,.15); font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }',
+    '.ace-mascot-stage { width: 78px; height: 82px; flex: 0 0 auto; }',
+    '.ace-mascot { all: unset; display: block; width: 78px; height: 82px; }',
+    '.ace-mascot-svg { width: 78px; height: 82px; color: #f43f5e; }',
+    '.am-grad-a { stop-color: #334155; }',
+    '.am-grad-b { stop-color: #f43f5e; }',
+    '.am-shadow { fill: rgba(2,6,23,.4); }',
+    '.am-ear { fill: #1e293b; stroke: #f43f5e; stroke-width: 2; }',
+    '.am-body-highlight { fill: rgba(255,255,255,.16); }',
+    '.am-body-outline { fill: none; stroke: rgba(255,255,255,.22); stroke-width: 2; }',
+    '.am-screen-outline { fill: none; stroke: rgba(244,63,94,.4); stroke-width: 1.5; }',
+    '.am-antenna-core { fill: #fff; }',
+    '.am-eye-white { fill: #f8fafc; }',
+    '.am-eyelid { fill: #0f172a; opacity: 0; }',
+    '.am-cheek { fill: #f43f5e; opacity: .28; }',
+    '.am-brows, .am-mouth, .am-lock-panel, .am-zzz { display: none; fill: none; stroke: #f8fafc; stroke-width: 3; stroke-linecap: round; }',
+    '.am-mouth-frown, .am-brows-sad { display: block; }',
+    '.am-bolt path { fill: #f43f5e; }',
+    '.am-sparks path, .am-sparks circle { stroke: #f43f5e; fill: #f43f5e; stroke-width: 2.5; opacity: .75; }'
+  ].join('\\n');
+
+  var itemsHtml = (data.issues || []).map(function (it) {
+    var cls = it.severity === 'warning' ? 'ace-co-item is-warning' : 'ace-co-item';
+    return '<div class="' + cls + '">' +
+      '<div class="ace-co-meta">' +
+        '<span class="ace-co-badge">' + it.severity + '</span>' +
+        '<span class="ace-co-cat">' + it.category + '</span>' +
+        '<span class="ace-co-loc">' + it.location + '</span>' +
+      '</div>' +
+      '<div class="ace-co-msg">' + it.message + '</div>' +
+    '</div>';
+  }).join('');
+
+  var backdrop = document.createElement('div');
+  backdrop.className = 'ace-co-backdrop';
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.innerHTML =
+    '<div class="ace-co-dialog">' +
+      '<div class="ace-co-head">' +
+        data.mascot +
+        '<div><h2 class="ace-co-title">' + data.title + '</h2><p class="ace-co-sub">' + data.subtitle + '</p></div>' +
+        '<button type="button" class="ace-co-close" data-ace-co-close>Dismiss (ESC)</button>' +
+      '</div>' +
+      '<div class="ace-co-body">' + itemsHtml + '</div>' +
+      '<div class="ace-co-foot"><span>Ace Framework Compiler</span><span>' + data.checkedAt + '</span></div>' +
+    '</div>';
+
+  function close() { host.remove(); }
+  backdrop.querySelector('[data-ace-co-close]').addEventListener('click', close);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+
+  root.appendChild(style);
+  root.appendChild(backdrop);
+})();</script>
+HTML;
+    }
+
+    /**
+     * Convenience helper to load the latest report and return the overlay HTML if errors exist.
+     */
+    public static function fromReport(?string $rootDir = null): ?array
+    {
+        return FrameworkCompiler::loadReport($rootDir);
+    }
+}

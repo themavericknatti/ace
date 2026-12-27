@@ -42,6 +42,7 @@
 29. [Debug Dump UI & Error Pages](#29-debug-dump-ui--error-pages)
 30. [Database Performance & Fast Queries](#30-database-performance--fast-queries)
 31. [Runtime, Boot & Cache Optimizations](#31-runtime-boot--cache-optimizations)
+32. [Framework Compiler & Dev Speed Tracker](#32-framework-compiler--dev-speed-tracker)
 
 ---
 
@@ -3022,4 +3023,59 @@ REDIS_PORT=6379
 REDIS_PASSWORD=
 REDIS_DB=0
 CACHE_PREFIX=ace_cache:
+```
+
+---
+
+## 32. Framework Compiler & Dev Speed Tracker
+
+Ace ships with an incremental static analyzer (`Ace\FrameworkCompiler`) and two isolated Shadow DOM developer tools powered by **Spark** (the Ace mascot).
+
+### 1. CLI Commands
+
+```bash
+# Run an incremental compile check (uses mtime + size cache)
+php ace compile
+
+# Force a full rescan without cache
+php ace compile --fresh
+
+# Fail on warnings as well as errors (great for CI)
+php ace compile --strict
+
+# Machine-readable JSON output
+php ace compile --json
+
+# Pause on errors, wait for fixes, recompile, and continue once resolved
+php ace compile --wait
+
+# Production build: fresh strict compile + config cache + OPcache/autoload tips
+php ace compile --prod
+
+# Continuously watch app/, routes/, config/, and views/
+php ace compile:watch --interval=1
+```
+
+### 2. What the Compiler Checks
+
+| Area | Checks |
+|------|--------|
+| **PHP syntax & PSR-4** | In-process `token_get_all(..., TOKEN_PARSE)`, file readability, namespace and class-filename matching across `app/*` |
+| **Routes & Controllers** | Verifies `[Controller::class, 'method']` targets in `routes/*.php` exist (ignoring comments) |
+| **View Templates** | Full linting via `Ace\ViewLinter` across `views/` |
+| **Models & ORM** | Checks `$fillable`/`$guarded`, required `tableName()`, and `primaryKey()` on `Model` subclasses |
+| **Cross-Component** | Verifies `view('...')` / `render('...')` calls match existing templates under `views/` |
+| **Variables & Code Quality** | Detects unused local variables, undefined variables, unreachable code after `return`/`throw`/`break`/`continue`, duplicate array keys, leftover `dd()`/`dump()`/`var_dump()`, and unbounded `::all()` |
+| **Security** | Flags `eval`, `exec`, `shell_exec`, `system`, `passthru`, and `unserialize()` missing `allowed_classes` |
+| **Caching** | Stores results in `storage/framework/compiler_cache.php` and writes `storage/framework/compile_report.json` |
+
+### 3. Browser Dev Overlay & Speed Tracker
+
+Both tools run **only in `local` / `development` / `dev` mode**, are skipped on API/CLI requests, and render inside isolated **Shadow DOM** roots (`:host { all: initial; }`) so they never affect your app's CSS or templates:
+
+- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Automatically displays when `storage/framework/compile_report.json` contains errors. Fix the issue with `compile:watch` running and reload to clear it. Press `ESC` or click **Dismiss** to close.
+- **Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating bottom-right badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), and **Spark**'s mood (`< 100 ms` happy, `100–300 ms` neutral, `300–700 ms` curious, `>= 700 ms` error). **Click Spark** to open the **Page Insights** panel (status code, environment, PHP version, OPcache, cache driver, DB mode, session state, Request ID, and context-aware tips). Disable anytime with:
+
+```env
+SPEED_TRACKER_ENABLED=false
 ```
