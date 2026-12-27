@@ -15,6 +15,7 @@ class Database
     /** @var array<string, \PDOStatement> Per-connection prepared statement cache */
     protected array $statementCache = [];
     protected int $statementCacheLimit = 128;
+    protected int $queryCount = 0;
 
     /**
      * Persistent schema cache file path.
@@ -185,6 +186,7 @@ class Database
      */
     public function prepare(string $sql): \PDOStatement
     {
+        $this->queryCount++;
         if (isset($this->statementCache[$sql])) {
             return $this->statementCache[$sql];
         }
@@ -195,6 +197,22 @@ class Database
         }
         $this->statementCache[$sql] = $statement;
         return $statement;
+    }
+
+    /**
+     * Get the number of prepared queries executed on this connection in the current request.
+     */
+    public function getQueryCount(): int
+    {
+        return $this->queryCount;
+    }
+
+    /**
+     * Reset the per-request query counter.
+     */
+    public function resetQueryCount(): void
+    {
+        $this->queryCount = 0;
     }
 
     /**

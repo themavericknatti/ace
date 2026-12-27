@@ -18,6 +18,8 @@ class Cache
     private static int $gcProbability = 2;
     /** @var array<string, array{0: int, 1: mixed}> */
     private static array $memory = [];
+    private static int $hits = 0;
+    private static int $misses = 0;
 
     /**
      * Configure cache from config/cache.php (called automatically by Application).
@@ -50,6 +52,27 @@ class Cache
         }
         self::$redis = null;
         self::$memory = [];
+        self::$hits = 0;
+        self::$misses = 0;
+    }
+
+    /**
+     * Get cache hit/miss statistics for the current request.
+     *
+     * @return array{hits: int, misses: int}
+     */
+    public static function getStats(): array
+    {
+        return ['hits' => self::$hits, 'misses' => self::$misses];
+    }
+
+    /**
+     * Reset cache hit/miss counters.
+     */
+    public static function resetStats(): void
+    {
+        self::$hits = 0;
+        self::$misses = 0;
     }
 
     /**
@@ -141,6 +164,7 @@ class Cache
         if (array_key_exists($memoryKey, self::$memory)) {
             [$expiresAt, $value] = self::$memory[$memoryKey];
             if ($expiresAt === 0 || $expiresAt >= time()) {
+                self::$hits++;
                 return $value;
             }
             unset(self::$memory[$memoryKey]);
@@ -149,8 +173,10 @@ class Cache
         if (self::$driver === 'redis') {
             $raw = self::redis()->get(self::redisKey($key));
             if ($raw === false || $raw === null) {
+                self::$misses++;
                 return $default;
             }
+            self::$hits++;
             $value = @unserialize((string) $raw);
             self::$memory[$memoryKey] = [0, $value];
             return $value;
@@ -158,25 +184,30 @@ class Cache
 
         $file = self::fileFor($key);
         if (!is_file($file)) {
+            self::$misses++;
             return $default;
         }
 
         $raw = @file_get_contents($file);
         if ($raw === false) {
+            self::$misses++;
             return $default;
         }
 
         $payload = @unserialize($raw);
         if (!is_array($payload) || !array_key_exists('expires_at', $payload) || !array_key_exists('value', $payload)) {
             @unlink($file);
+            self::$misses++;
             return $default;
         }
 
         if ($payload['expires_at'] !== 0 && $payload['expires_at'] < time()) {
             @unlink($file);
+            self::$misses++;
             return $default;
         }
 
+        self::$hits++;
         self::$memory[$memoryKey] = [$payload['expires_at'], $payload['value']];
         return $payload['value'];
     }

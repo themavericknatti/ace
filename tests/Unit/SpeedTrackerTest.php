@@ -69,4 +69,27 @@ class SpeedTrackerTest extends TestCase
         $this->assertStringContainsString('Enable OPcache', $output);
         $this->assertStringContainsString('abcdef123456', $output);
     }
+
+    public function testRenderIncludesUnifiedSparkUpgrades(): void
+    {
+        $output = SpeedTracker::render(45.0, 'GET', '/home', null, [
+            'db_queries' => 3,
+            'cache_hits' => 2,
+            'cache_misses' => 1,
+            'compile_errors' => 2,
+            'compile_warnings' => 1,
+            'request_id' => 'req-123456',
+        ]);
+
+        $this->assertStringContainsString('DB: 3q', $output);
+        $this->assertStringContainsString('Cache: 2h', $output);
+        $this->assertStringContainsString('2 compile errors', $output);
+        $this->assertStringContainsString('ace:open-compiler-overlay', $output);
+        $this->assertStringContainsString('data-ace-st-mini-toggle', $output);
+        $this->assertStringContainsString('data-ace-st-theme-toggle', $output);
+        $this->assertStringContainsString('data-ace-st-copy-id', $output);
+        $this->assertStringContainsString('data-ace-st-hide-session', $output);
+        $this->assertStringContainsString('data-ace-st-drag', $output);
+        $this->assertStringContainsString('ace_st_streak', $output);
+    }
 }

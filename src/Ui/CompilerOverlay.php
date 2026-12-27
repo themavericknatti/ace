@@ -46,9 +46,9 @@ class CompilerOverlay
      *
      * @param array<string, mixed> $report
      */
-    public static function inject(string $body, array $report): string
+    public static function inject(string $body, array $report, bool $startHidden = false, ?string $rootDir = null): string
     {
-        $snippet = self::render($report);
+        $snippet = self::render($report, $startHidden, $rootDir);
         $pos = strripos($body, '</body>');
         if ($pos !== false) {
             return substr($body, 0, $pos) . $snippet . substr($body, $pos);
@@ -61,20 +61,27 @@ class CompilerOverlay
      *
      * @param array<string, mixed> $report
      */
-    public static function render(array $report): string
+    public static function render(array $report, bool $startHidden = false, ?string $rootDir = null): string
     {
         $errorCount = (int) ($report['error_count'] ?? 0);
         $warningCount = (int) ($report['warning_count'] ?? 0);
         $checkedAt = (string) ($report['checked_at'] ?? '');
-        $mascotHtml = Mascot::render('error', 78, null);
+        $mascotHtml = Mascot::render($errorCount > 0 ? 'error' : 'warning', 78, null);
+        $baseRoot = rtrim(str_replace('\\', '/', $rootDir ?? (\Ace\Application::$ROOT_DIR ?? '')), '/');
 
         $issues = [];
         foreach ((array) ($report['issues'] ?? []) as $issue) {
             $sev = strtolower((string) ($issue['severity'] ?? 'error'));
-            $loc = (string) ($issue['file'] ?? '');
+            $rawFile = str_replace('\\', '/', (string) ($issue['file'] ?? ''));
             $line = (int) ($issue['line'] ?? 0);
+            $loc = $rawFile;
             if ($line > 0) {
                 $loc .= ':' . $line;
+            }
+            $vscodeUrl = '';
+            if ($baseRoot !== '' && $rawFile !== '') {
+                $abs = ltrim($baseRoot . '/' . ltrim($rawFile, '/'), '/');
+                $vscodeUrl = 'vscode://file/' . $abs . ($line > 0 ? ':' . $line : '');
             }
             $snippet = [];
             foreach ((array) ($issue['snippet'] ?? []) as $sLine) {
@@ -84,20 +91,26 @@ class CompilerOverlay
                     'focus' => !empty($sLine['focus']),
                 ];
             }
+            $rawMsg = (string) ($issue['message'] ?? '');
+            $rawHint = (string) ($issue['hint'] ?? '');
             $issues[] = [
                 'severity' => htmlspecialchars($sev, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'category' => htmlspecialchars(strtoupper((string) ($issue['category'] ?? 'check')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'location' => htmlspecialchars($loc, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
-                'message' => htmlspecialchars((string) ($issue['message'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
-                'hint' => htmlspecialchars((string) ($issue['hint'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'vscodeUrl' => htmlspecialchars($vscodeUrl, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'copyText' => htmlspecialchars("[{$sev}] {$loc} — {$rawMsg}" . ($rawHint !== '' ? " | Fix: {$rawHint}" : ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'message' => htmlspecialchars($rawMsg, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'hint' => htmlspecialchars($rawHint, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'snippet' => $snippet,
             ];
         }
 
         $title = $errorCount === 1
             ? 'Spark caught 1 compile error'
-            : "Spark caught {$errorCount} compile errors";
-        $subtitle = $warningCount > 0
+            : ($errorCount > 1
+                ? "Spark caught {$errorCount} compile errors"
+                : "Spark found {$warningCount} warning(s)");
+        $subtitle = $warningCount > 0 && $errorCount > 0
             ? "Plus {$warningCount} warning(s). Run php ace compile to verify after fixing."
             : 'Fix the issue(s) below and re-run php ace compile (or compile:watch).';
 
@@ -106,6 +119,7 @@ class CompilerOverlay
             'title' => htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
             'subtitle' => htmlspecialchars($subtitle, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
             'checkedAt' => htmlspecialchars($checkedAt, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            'startHidden' => $startHidden,
             'issues' => $issues,
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
 
@@ -121,6 +135,7 @@ class CompilerOverlay
   style.textContent = [
     ':host { all: initial; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }',
     '.ace-co-backdrop { pointer-events: auto; position: fixed; inset: 0; background: rgba(2,6,23,.72); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 20px; }',
+    '.ace-co-backdrop.is-hidden { display: none; }',
     '.ace-co-dialog { width: min(760px, 100%); max-height: 82vh; background: #0f172a; color: #f8fafc; border: 1px solid rgba(244,63,94,.45); border-radius: 18px; box-shadow: 0 28px 80px rgba(0,0,0,.6); display: flex; flex-direction: column; overflow: hidden; }',
     '.ace-co-head { display: flex; align-items: center; gap: 14px; padding: 16px 20px; background: rgba(244,63,94,.12); border-bottom: 1px solid rgba(244,63,94,.25); }',
     '.ace-co-title { margin: 0; font-size: 18px; font-weight: 800; color: #fda4af; }',
@@ -142,6 +157,9 @@ class CompilerOverlay
     '.ace-co-item.is-warning .ace-co-line.is-focus { background: rgba(245,158,11,.18); color: #fef3c7; border-left-color: #f59e0b; }',
     '.ace-co-num { min-width: 28px; text-align: right; color: #64748b; user-select: none; }',
     '.ace-co-hint { margin-top: 7px; font-size: 11.5px; color: #38bdf8; }',
+    '.ace-co-item-actions { margin-left: auto; display: inline-flex; gap: 6px; }',
+    '.ace-co-btn { border: 1px solid rgba(148,163,184,.25); background: transparent; color: #cbd5e1; border-radius: 6px; padding: 2px 7px; font-size: 10.5px; font-weight: 600; text-decoration: none; cursor: pointer; }',
+    '.ace-co-btn:hover { border-color: #38bdf8; color: #38bdf8; }',
     '.ace-co-foot { padding: 10px 20px; border-top: 1px solid rgba(148,163,184,.15); font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }',
     '.ace-mascot-stage { width: 78px; height: 82px; flex: 0 0 auto; }',
     '.ace-mascot { all: unset; display: block; width: 78px; height: 82px; }',
@@ -163,7 +181,7 @@ class CompilerOverlay
     '.am-sparks path, .am-sparks circle { stroke: #f43f5e; fill: #f43f5e; stroke-width: 2.5; opacity: .75; }'
   ].join('\\n');
 
-  var itemsHtml = (data.issues || []).map(function (it) {
+  var itemsHtml = (data.issues || []).map(function (it, idx) {
     var cls = it.severity === 'warning' ? 'ace-co-item is-warning' : 'ace-co-item';
     var codeHtml = '';
     if (it.snippet && it.snippet.length) {
@@ -172,11 +190,14 @@ class CompilerOverlay
       }).join('') + '</div>';
     }
     var hintHtml = it.hint ? '<div class="ace-co-hint">Fix: ' + it.hint + '</div>' : '';
+    var vscodeLink = it.vscodeUrl ? '<a class="ace-co-btn" href="' + it.vscodeUrl + '">Open in VS Code</a>' : '';
+    var copyBtn = '<button type="button" class="ace-co-btn" data-ace-co-copy="' + idx + '">Copy</button>';
     return '<div class="' + cls + '">' +
       '<div class="ace-co-meta">' +
         '<span class="ace-co-badge">' + it.severity + '</span>' +
         '<span class="ace-co-cat">' + it.category + '</span>' +
         '<span class="ace-co-loc">' + it.location + '</span>' +
+        '<span class="ace-co-item-actions">' + vscodeLink + copyBtn + '</span>' +
       '</div>' +
       '<div class="ace-co-msg">' + it.message + '</div>' +
       codeHtml +
@@ -185,7 +206,7 @@ class CompilerOverlay
   }).join('');
 
   var backdrop = document.createElement('div');
-  backdrop.className = 'ace-co-backdrop';
+  backdrop.className = 'ace-co-backdrop' + (data.startHidden ? ' is-hidden' : '');
   backdrop.setAttribute('role', 'dialog');
   backdrop.setAttribute('aria-modal', 'true');
   backdrop.innerHTML =
@@ -199,9 +220,34 @@ class CompilerOverlay
       '<div class="ace-co-foot"><span>Ace Framework Compiler</span><span>' + data.checkedAt + '</span></div>' +
     '</div>';
 
-  function close() { host.remove(); }
+  function open() { backdrop.classList.remove('is-hidden'); }
+  function close() { backdrop.classList.add('is-hidden'); }
   backdrop.querySelector('[data-ace-co-close]').addEventListener('click', close);
+  backdrop.querySelectorAll('[data-ace-co-copy]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var idx = parseInt(btn.getAttribute('data-ace-co-copy'), 10);
+      var txt = (data.issues[idx] && data.issues[idx].copyText) || '';
+      if (navigator.clipboard && txt) {
+        navigator.clipboard.writeText(txt).then(function () {
+          btn.textContent = 'Copied!';
+          setTimeout(function () { btn.textContent = 'Copy'; }, 1200);
+        });
+      }
+    });
+  });
+  window.addEventListener('ace:open-compiler-overlay', open);
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+
+  // Pointer eye tracking for Spark inside the overlay
+  var mascotBtn = backdrop.querySelector('[data-ace-mascot]');
+  document.addEventListener('pointermove', function (e) {
+    if (!mascotBtn || backdrop.classList.contains('is-hidden')) return;
+    var rect = mascotBtn.getBoundingClientRect();
+    var dx = Math.max(-1, Math.min(1, (e.clientX - (rect.left + rect.width / 2)) / 240));
+    var dy = Math.max(-1, Math.min(1, (e.clientY - (rect.top + rect.height / 2)) / 240));
+    mascotBtn.style.setProperty('--mx', dx.toFixed(2));
+    mascotBtn.style.setProperty('--my', dy.toFixed(2));
+  }, { passive: true });
 
   root.appendChild(style);
   root.appendChild(backdrop);

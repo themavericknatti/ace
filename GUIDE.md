@@ -43,6 +43,7 @@
 30. [Database Performance & Fast Queries](#30-database-performance--fast-queries)
 31. [Runtime, Boot & Cache Optimizations](#31-runtime-boot--cache-optimizations)
 32. [Framework Compiler & Dev Speed Tracker](#32-framework-compiler--dev-speed-tracker)
+33. [Built-In Utility Helpers](#33-built-in-utility-helpers)
 
 ---
 
@@ -3069,13 +3070,177 @@ php ace compile:watch --interval=1
 | **Security** | Flags `eval`, `exec`, `shell_exec`, `system`, `passthru`, and `unserialize()` missing `allowed_classes` |
 | **Caching** | Stores results in `storage/framework/compiler_cache.php` and writes `storage/framework/compile_report.json` |
 
-### 3. Browser Dev Overlay & Speed Tracker
+### 3. Browser Dev Overlay & Unified Spark Speed Tracker
 
 Both tools run **only in `local` / `development` / `dev` mode**, are skipped on API/CLI requests, and render inside isolated **Shadow DOM** roots (`:host { all: initial; }`) so they never affect your app's CSS or templates:
 
-- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Automatically displays when `storage/framework/compile_report.json` contains errors. Fix the issue with `compile:watch` running and reload to clear it. Press `ESC` or click **Dismiss** to close.
-- **Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating bottom-right badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), and **Spark**'s mood (`< 100 ms` happy, `100–300 ms` neutral, `300–700 ms` curious, `>= 700 ms` error). **Click Spark** to open the **Page Insights** panel (status code, environment, PHP version, OPcache, cache driver, DB mode, session state, Request ID, and context-aware tips). Disable anytime with:
+- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. When the Speed Tracker is active, the overlay starts hidden and opens when you click Spark or the error count badge. Press `ESC` or click **Dismiss** to close.
+- **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh` badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting).
+  - **Drag** the card to snap it to any corner (persisted in `localStorage`).
+  - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with Copy Req ID, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**.
+  - Moods: `happy` (`< 100 ms`), `neutral` (`100–300 ms`), `curious` (`300–700 ms`), `error` (`>= 700 ms` or compile errors), `warning` (compile warnings), `sleep` (idle), and `celebrate`.
 
 ```env
-SPEED_TRACKER_ENABLED=false
+SPEED_TRACKER_ENABLED=true
+SPEED_TRACKER_SOUND=false   # Optional soft chime when compile errors are fixed
+```
+
+---
+
+## 33. Built-In Utility Helpers
+
+Ace includes 11 zero-dependency helper classes under the `Ace\` namespace (PHP 8.2–8.5+).
+
+### `Ace\DateTimeHelper`
+
+```php
+use Ace\DateTimeHelper;
+
+$now = DateTimeHelper::now();                        // DateTimeImmutable
+$sql = DateTimeHelper::toSql($now);                  // '2026-12-27 14:30:00'
+DateTimeHelper::format($sql, 'M j, Y');              // 'Dec 27, 2026'
+DateTimeHelper::humanDiff('2026-12-27 10:00');       // '2 hours ago'
+DateTimeHelper::addDays($now, 7);                    // immutable +7 days
+DateTimeHelper::startOfDay($now);                    // 00:00:00
+DateTimeHelper::endOfDay($now);                      // 23:59:59
+DateTimeHelper::diffInDays('2026-12-01', $now);      // 26
+DateTimeHelper::isBetween($now, '2026-12-01', '2026-12-31'); // true
+DateTimeHelper::age('1998-05-12');                   // full years
+DateTimeHelper::isValid('2026-02-30', 'Y-m-d');      // false
+```
+
+### `Ace\Str`
+
+```php
+use Ace\Str;
+
+Str::slug('Hello, World! 2026');          // 'hello-world-2026'
+Str::limit('Long description...', 20);    // truncated with ellipsis
+Str::words('one two three four', 2);      // 'one two…'
+Str::studly('user_profile');              // 'UserProfile'
+Str::camel('user-profile');               // 'userProfile'
+Str::snake('UserProfile');                // 'user_profile'
+Str::mask('abcdef', '*', 2, 2);           // 'ab**ef'
+Str::random(16);                          // cryptographically random hex string
+Str::uuid();                              // UUID v4
+Str::contains('Hello Ace', 'ace', true);  // true
+Str::excerpt('<p>Hello <b>world</b></p>', 50); // 'Hello world'
+```
+
+### `Ace\Arr`
+
+```php
+use Ace\Arr;
+
+$data = ['user' => ['name' => 'Ada']];
+Arr::get($data, 'user.name');             // 'Ada'
+Arr::set($data, 'user.role', 'admin');
+Arr::has($data, 'user.role');             // true
+Arr::forget($data, 'user.role');
+Arr::only($data, ['user']);
+Arr::except($data, ['password']);
+Arr::flatten([1, [2, [3, 4]]]);           // [1, 2, 3, 4]
+Arr::groupBy($orders, 'status');
+Arr::pluck($users, 'email', 'id');
+Arr::first($items); / Arr::last($items); / Arr::wrap($value); / Arr::isAssoc($items);
+```
+
+### `Ace\Number` & `Ace\Money`
+
+```php
+use Ace\Number;
+use Ace\Money;
+
+Number::format(1234.5, 2);                // '1,234.50'
+Number::abbreviate(1_500_000);            // '1.5M'
+Number::fileSize(1024 * 1024);            // '1.00 MB'
+Number::percent(75);                      // '75%'
+Number::ratioPercent(1, 4);               // 25.0
+Number::clamp(120, 0, 100);               // 100
+Number::ordinal(21);                      // '21st'
+
+$price = Money::fromMajor(10.25, 'USD');
+$fee   = Money::fromMinor(250, 'USD');
+$total = $price->add($fee);               // integer minor units (1275)
+echo $total->format();                    // '$12.75'
+echo Money::formatAmount(1500, 'NGN');    // '₦1,500.00'
+```
+
+### `Ace\Url`
+
+```php
+use Ace\Url;
+
+$url = Url::build('https://example.com/search', ['q' => 'ace'], 'top');
+$next = Url::withQuery($url, ['page' => 2]);
+$clean = Url::withoutQuery($next, ['q']);
+Url::isAbsolute($url);                    // true
+Url::isSameHost($url, 'https://example.com/about'); // true
+Url::sanitize('javascript:alert(1)');     // ''
+
+$signed = Url::signed('https://example.com/file?id=1', $secret, 3600);
+Url::verifySigned($signed, $secret);      // true (false if expired/tampered)
+```
+
+### `Ace\Geo` & `Ace\Unit`
+
+```php
+use Ace\Geo;
+use Ace\Unit;
+
+$km = Geo::distance(6.5244, 3.3792, 9.0765, 7.3986, 'km');
+$within = Geo::isWithinRadius(6.5244, 3.3792, 6.53, 3.38, 5, 'km');
+$box = Geo::boundingBox(6.5244, 3.3792, 10.0);
+
+Unit::weight(1, 'kg', 'lb');              // ~2.2046
+Unit::length(1, 'km', 'mi');              // ~0.6214
+Unit::temperature(100, 'C', 'F');         // 212.0
+Unit::duration(3665);                     // '1h 1m 5s'
+```
+
+### `Ace\Export` (CSV & Excel `.xlsx`)
+
+Zero-dependency CSV and Excel (`.xlsx` via built-in `ZipArchive` + OpenXML) export with spreadsheet formula-injection protection enabled by default:
+
+```php
+use Ace\Export;
+
+// CSV
+$csv = Export::toCsv($rows, ['Name', 'Score']);
+Export::toCsvFile('storage/app/results.csv', $rows, ['Name', 'Score']);
+$parsed = Export::fromCsv($csv);
+
+// Excel (.xlsx) — bold header row, native numeric cells
+$xlsx = Export::toXlsx($rows, ['Name', 'Score'], sheetName: 'Results');
+Export::toXlsxFile('storage/app/results.xlsx', $rows, ['Name', 'Score'], sheetName: 'Results');
+```
+
+### `Ace\Retry`
+
+```php
+use Ace\Retry;
+
+$response = Retry::times(
+    attempts: 3,
+    callback: fn(int $attempt) => Http::get('https://api.example.com/data'),
+    sleepMs: 150,
+    exponential: true,
+    when: fn(\Throwable $e, int $attempt) => $e instanceof \RuntimeException
+);
+```
+
+### `Ace\Crypto`
+
+```php
+use Ace\Crypto;
+
+// Authenticated AES-256-GCM encryption (uses APP_KEY when $key is omitted)
+$token = Crypto::encrypt('sensitive data', $key);
+$plain = Crypto::decrypt($token, $key);   // null if tampered or wrong key
+
+$sig = Crypto::hmacSign('payload', $key);
+Crypto::hmacVerify('payload', $sig, $key); // true
+
+$otp = Crypto::otp(6);                    // e.g. '482910'
+$apiToken = Crypto::token(32);            // URL-safe random token
 ```

@@ -6,7 +6,7 @@ use Exception;
 
 class Application
 {
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.4.3';
 
     public static string $ROOT_DIR;
     public static Application $app;
@@ -430,16 +430,14 @@ class Application
                 } elseif ($result !== null) {
                     $output = (string) $result;
                     $env = (string) ($this->config['env'] ?? $_ENV['APP_ENV'] ?? 'production');
-                    if (!$this->isApiRequest && in_array(strtolower($env), ['local', 'development', 'dev'], true)) {
-                        $compileReport = FrameworkCompiler::loadReport(self::$ROOT_DIR);
-                        if (\Ace\Ui\CompilerOverlay::shouldInject($output, $env, $compileReport, $this->isApiRequest)) {
-                            $output = \Ace\Ui\CompilerOverlay::inject($output, $compileReport);
-                        }
-                    }
+                    $isDevEnv = !$this->isApiRequest && in_array(strtolower($env), ['local', 'development', 'dev'], true);
+                    $compileReport = $isDevEnv ? FrameworkCompiler::loadReport(self::$ROOT_DIR) : null;
                     $trackerEnabled = filter_var($this->config['speed_tracker'] ?? ($_ENV['SPEED_TRACKER_ENABLED'] ?? 'true'), FILTER_VALIDATE_BOOLEAN);
+
                     if ($trackerEnabled && \Ace\Ui\SpeedTracker::shouldInject($output, $env, $this->isApiRequest)) {
                         $durationMs = (hrtime(true) - $this->startTime) / 1_000_000;
                         $opcache = HealthCheck::opcacheStatus();
+                        $cacheStats = Cache::getStats();
                         $dbInfo = $this->db !== null
                             ? ($this->db->getDriver() . ($this->lazyDb ? ' (lazy)' : ''))
                             : ($this->lazyDb ? 'lazy (unopened)' : 'none');
@@ -450,10 +448,21 @@ class Application
                             'php' => PHP_VERSION,
                             'opcache' => $opcache['enabled'],
                             'cache' => Cache::getDriver(),
+                            'cache_hits' => $cacheStats['hits'],
+                            'cache_misses' => $cacheStats['misses'],
                             'db' => $dbInfo,
+                            'db_queries' => $this->db !== null ? $this->db->getQueryCount() : 0,
                             'session' => $sessionInfo,
                             'request_id' => $this->requestId,
+                            'compile_errors' => (int) ($compileReport['error_count'] ?? 0),
+                            'compile_warnings' => (int) ($compileReport['warning_count'] ?? 0),
+                            'sound' => filter_var($this->config['speed_tracker_sound'] ?? ($_ENV['SPEED_TRACKER_SOUND'] ?? 'false'), FILTER_VALIDATE_BOOLEAN),
                         ]);
+                    }
+
+                    if ($isDevEnv && \Ace\Ui\CompilerOverlay::shouldInject($output, $env, $compileReport, $this->isApiRequest)) {
+                        // Start hidden when the unified SpeedTracker badge is present; clicking Spark opens it.
+                        $output = \Ace\Ui\CompilerOverlay::inject($output, $compileReport, $trackerEnabled, self::$ROOT_DIR);
                     }
                     echo $output;
                 }

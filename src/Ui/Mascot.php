@@ -7,7 +7,7 @@ namespace Ace\Ui;
  *
  * The mascot is an interactive SVG that tracks the pointer with its eyes and
  * body, blinks, reacts to clicks, and changes expression per mood:
- *   neutral | happy | curious | debug | sad | error | locked | sleep
+ *   neutral | happy | curious | debug | sad | error | locked | sleep | celebrate | warning
  *
  * Usage:
  *   echo Mascot::render('sad', 150, 'I searched every orbit…');
@@ -18,7 +18,7 @@ class Mascot
 
     public static function render(string $mood = 'neutral', int $size = 140, ?string $bubble = null): string
     {
-        $allowedMoods = ['neutral', 'happy', 'curious', 'debug', 'sad', 'error', 'locked', 'sleep'];
+        $allowedMoods = ['neutral', 'happy', 'curious', 'debug', 'sad', 'error', 'locked', 'sleep', 'celebrate', 'warning'];
         $mood = strtolower(trim($mood));
         if (!in_array($mood, $allowedMoods, true)) {
             $mood = 'neutral';

@@ -143,11 +143,14 @@ PHP;
             ]],
         ];
 
-        $html = CompilerOverlay::inject('<html><body><h1>App</h1></body></html>', $report);
+        $html = CompilerOverlay::inject('<html><body><h1>App</h1></body></html>', $report, true, 'C:/xampp/htdocs/ace');
         $this->assertStringContainsString('data-ace-compiler-overlay', $html);
         $this->assertStringContainsString('attachShadow', $html);
         $this->assertStringContainsString('Spark caught 1 compile error', $html);
         $this->assertStringContainsString('HomeController.php:12', $html);
         $this->assertStringContainsString('ace-mascot-svg', $html);
+        $this->assertStringContainsString('vscode://file/', $html);
+        $this->assertStringContainsString('data-ace-co-copy', $html);
+        $this->assertStringContainsString('ace:open-compiler-overlay', $html);
     }
 }
