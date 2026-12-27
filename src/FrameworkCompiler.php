@@ -563,7 +563,7 @@ class FrameworkCompiler
                 $j++;
                 while ($j < $count && $depth > 0) {
                     $t = $sig[$j];
-                    if ($t === '{') {
+                    if ($t === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) {
                         $depth++;
                     } elseif ($t === '}') {
                         $depth--;
@@ -640,7 +640,31 @@ class FrameworkCompiler
                         T_PLUS_EQUAL, T_MINUS_EQUAL, T_MUL_EQUAL, T_DIV_EQUAL,
                         T_CONCAT_EQUAL, T_MOD_EQUAL, T_COALESCE_EQUAL,
                     ], true);
-                    $isForeachTarget = is_array($prev) && in_array($prev[0], [T_AS, T_DOUBLE_ARROW], true);
+                    $isForeachTarget = false;
+                    if (is_array($prev) && ($prev[0] === T_AS || $prev[0] === T_DOUBLE_ARROW)) {
+                        $bracketDepth = 0;
+                        for ($b = $k - 1; $b >= max($bodyStart, $k - 16); $b--) {
+                            $bt = $sig[$b];
+                            if ($bt === ']') {
+                                $bracketDepth++;
+                                continue;
+                            }
+                            if ($bt === '[') {
+                                if ($bracketDepth > 0) {
+                                    $bracketDepth--;
+                                    continue;
+                                }
+                                break;
+                            }
+                            if (is_array($bt) && $bt[0] === T_FOREACH) {
+                                $isForeachTarget = true;
+                                break;
+                            }
+                            if ($bt === ';' || $bt === '{' || $bt === '}' || (is_array($bt) && ($bt[0] === T_FN || $bt[0] === T_RETURN))) {
+                                break;
+                            }
+                        }
+                    }
                     $isCatchVar = is_array($prev) && ($prev[0] === T_STRING || $prev[0] === T_NAME_QUALIFIED || $prev[0] === T_NAME_FULLY_QUALIFIED);
                     $isGlobalOrStatic = is_array($prev) && in_array($prev[0], [T_GLOBAL, T_STATIC], true);
 
@@ -822,7 +846,7 @@ class FrameworkCompiler
                                 'category' => 'route',
                                 'message' => "Route target controller '{$resolved}' was not found in app/Controllers/.",
                             ];
-                        } elseif (!isset($map[strtolower($method)])) {
+                        } elseif (!isset($map[strtolower($method)]) && !(class_exists($resolved) && method_exists($resolved, $method))) {
                             $issues[] = [
                                 'file' => $rel,
                                 'line' => $line,
