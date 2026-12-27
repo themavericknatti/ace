@@ -118,6 +118,9 @@ class FrameworkCompiler
             $issues[] = $crossIssue;
         }
 
+        // Enrich every issue with an exact source-code snippet & fix hint so developers never have to guess
+        $issues = $this->enrichIssuesWithSnippets($issues);
+
         $errors = 0;
         $warnings = 0;
         foreach ($issues as $issue) {
@@ -874,6 +877,71 @@ class FrameworkCompiler
     }
 
     /**
+     * Attach a compact 3-line source excerpt (with line numbers) and a direct fix hint to each issue.
+     *
+     * @param array<int, array<string, mixed>> $issues
+     * @return array<int, array<string, mixed>>
+     */
+    private function enrichIssuesWithSnippets(array $issues): array
+    {
+        $fileLines = [];
+        foreach ($issues as &$issue) {
+            $rel = (string) ($issue['file'] ?? '');
+            $line = (int) ($issue['line'] ?? 0);
+
+            if ($rel !== '' && $line > 0) {
+                if (!array_key_exists($rel, $fileLines)) {
+                    $abs = $this->rootDir . '/' . $rel;
+                    $content = is_file($abs) ? @file_get_contents($abs) : false;
+                    $fileLines[$rel] = $content !== false ? (preg_split('/\R/', $content) ?: []) : [];
+                }
+                $lines = $fileLines[$rel];
+                if (!empty($lines)) {
+                    $start = max(1, $line - 1);
+                    $end = min(count($lines), $line + 1);
+                    $excerpt = [];
+                    for ($n = $start; $n <= $end; $n++) {
+                        $excerpt[] = [
+                            'num' => $n,
+                            'code' => $lines[$n - 1] ?? '',
+                            'focus' => $n === $line,
+                        ];
+                    }
+                    $issue['snippet'] = $excerpt;
+                }
+            }
+
+            if (empty($issue['hint'])) {
+                $issue['hint'] = $this->defaultHint((string) ($issue['category'] ?? ''));
+            }
+        }
+        unset($issue);
+
+        return $issues;
+    }
+
+    private function defaultHint(string $category): string
+    {
+        return match ($category) {
+            'syntax' => 'Check for a missing semicolon, bracket, parenthesis, or quote on or right before this line.',
+            'namespace' => 'Update the namespace declaration to match the file path under app/.',
+            'psr4' => 'Rename the class (or file) so the class name exactly matches the filename.',
+            'view' => 'Close or balance the view directive (e.g. @if/@endif, @foreach/@endforeach, @section/@endsection).',
+            'view_ref' => 'Create the missing view file under views/ or fix the template name passed to view()/render().',
+            'route' => 'Point the route to an existing controller class and public method in app/Controllers/.',
+            'model' => 'Define protected array $fillable = [...], static tableName(), and primaryKey() on the model.',
+            'unused_var' => 'Remove this variable, use it, or prefix it with $_ if it is intentionally ignored.',
+            'undefined_var' => 'Initialize or pass this variable before reading it (or fix a typo in the variable name).',
+            'unreachable' => 'Remove this line or move it before the return/throw/break/continue statement.',
+            'duplicate_key' => 'Rename or remove the duplicate key so earlier values are not silently overwritten.',
+            'debug' => 'Remove this debug call before deploying to production.',
+            'perf' => 'Replace ::all() with pagination, limit(), or getArrays() to avoid loading the entire table.',
+            'security' => "Avoid passing user input directly to shell/eval functions; pass ['allowed_classes' => false] to unserialize().",
+            default => '',
+        };
+    }
+
+    /**
      * Format a compile report for CLI output.
      *
      * @param array<string, mixed> $report
@@ -906,10 +974,23 @@ class FrameworkCompiler
                 $file = (string) ($issue['file'] ?? '');
                 $line = (int) ($issue['line'] ?? 0);
                 $msg = (string) ($issue['message'] ?? '');
+                $hint = (string) ($issue['hint'] ?? '');
                 $tag = $sev === 'ERROR' ? 'ERROR' : 'WARN ';
                 $loc = $line > 0 ? "{$file}:{$line}" : $file;
                 $lines[] = "  [{$tag}] [{$cat}] {$loc}";
                 $lines[] = "          {$msg}";
+
+                foreach ((array) ($issue['snippet'] ?? []) as $sLine) {
+                    $marker = !empty($sLine['focus']) ? '>' : ' ';
+                    $num = str_pad((string) ($sLine['num'] ?? ''), 4, ' ', STR_PAD_LEFT);
+                    $codeText = rtrim((string) ($sLine['code'] ?? ''));
+                    $lines[] = "       {$marker} {$num} | {$codeText}";
+                }
+
+                if ($hint !== '') {
+                    $lines[] = "          Fix: {$hint}";
+                }
+                $lines[] = '';
             }
         }
 

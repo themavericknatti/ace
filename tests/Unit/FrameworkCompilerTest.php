@@ -116,6 +116,16 @@ PHP;
         $this->assertContains('view_ref', $categories);
         $this->assertContains('security', $categories);
         $this->assertContains('model', $categories);
+
+        $firstIssue = $report['issues'][0];
+        $this->assertArrayHasKey('snippet', $firstIssue);
+        $this->assertNotEmpty($firstIssue['snippet']);
+        $this->assertArrayHasKey('hint', $firstIssue);
+        $this->assertNotEmpty($firstIssue['hint']);
+
+        $cli = FrameworkCompiler::formatCliReport($report);
+        $this->assertStringContainsString('>', $cli);
+        $this->assertStringContainsString('Fix:', $cli);
     }
 
     public function testCompilerOverlayRendersIsolatedShadowDomWithMascot(): void

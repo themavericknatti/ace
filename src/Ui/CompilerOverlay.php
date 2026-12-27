@@ -76,11 +76,21 @@ class CompilerOverlay
             if ($line > 0) {
                 $loc .= ':' . $line;
             }
+            $snippet = [];
+            foreach ((array) ($issue['snippet'] ?? []) as $sLine) {
+                $snippet[] = [
+                    'num' => (int) ($sLine['num'] ?? 0),
+                    'code' => htmlspecialchars((string) ($sLine['code'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                    'focus' => !empty($sLine['focus']),
+                ];
+            }
             $issues[] = [
                 'severity' => htmlspecialchars($sev, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'category' => htmlspecialchars(strtoupper((string) ($issue['category'] ?? 'check')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'location' => htmlspecialchars($loc, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'message' => htmlspecialchars((string) ($issue['message'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'hint' => htmlspecialchars((string) ($issue['hint'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'snippet' => $snippet,
             ];
         }
 
@@ -126,6 +136,12 @@ class CompilerOverlay
     '.ace-co-cat { color: #94a3b8; font-weight: 600; }',
     '.ace-co-loc { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #e2e8f0; }',
     '.ace-co-msg { font-size: 13px; color: #f8fafc; line-height: 1.45; }',
+    '.ace-co-code { margin-top: 8px; background: #020617; border: 1px solid rgba(148,163,184,.18); border-radius: 8px; padding: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; overflow-x: auto; }',
+    '.ace-co-line { display: flex; gap: 10px; padding: 1px 10px; white-space: pre; color: #94a3b8; }',
+    '.ace-co-line.is-focus { background: rgba(244,63,94,.2); color: #fff1f2; border-left: 2px solid #f43f5e; padding-left: 8px; }',
+    '.ace-co-item.is-warning .ace-co-line.is-focus { background: rgba(245,158,11,.18); color: #fef3c7; border-left-color: #f59e0b; }',
+    '.ace-co-num { min-width: 28px; text-align: right; color: #64748b; user-select: none; }',
+    '.ace-co-hint { margin-top: 7px; font-size: 11.5px; color: #38bdf8; }',
     '.ace-co-foot { padding: 10px 20px; border-top: 1px solid rgba(148,163,184,.15); font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }',
     '.ace-mascot-stage { width: 78px; height: 82px; flex: 0 0 auto; }',
     '.ace-mascot { all: unset; display: block; width: 78px; height: 82px; }',
@@ -149,6 +165,13 @@ class CompilerOverlay
 
   var itemsHtml = (data.issues || []).map(function (it) {
     var cls = it.severity === 'warning' ? 'ace-co-item is-warning' : 'ace-co-item';
+    var codeHtml = '';
+    if (it.snippet && it.snippet.length) {
+      codeHtml = '<div class="ace-co-code">' + it.snippet.map(function (s) {
+        return '<div class="ace-co-line' + (s.focus ? ' is-focus' : '') + '"><span class="ace-co-num">' + s.num + '</span><span>' + (s.code || ' ') + '</span></div>';
+      }).join('') + '</div>';
+    }
+    var hintHtml = it.hint ? '<div class="ace-co-hint">Fix: ' + it.hint + '</div>' : '';
     return '<div class="' + cls + '">' +
       '<div class="ace-co-meta">' +
         '<span class="ace-co-badge">' + it.severity + '</span>' +
@@ -156,6 +179,8 @@ class CompilerOverlay
         '<span class="ace-co-loc">' + it.location + '</span>' +
       '</div>' +
       '<div class="ace-co-msg">' + it.message + '</div>' +
+      codeHtml +
+      hintHtml +
     '</div>';
   }).join('');
 
