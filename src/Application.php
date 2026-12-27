@@ -282,37 +282,19 @@ class Application
                 $payload['errors'] = $exception->errors();
             }
 
+            if ($isDebug) {
+                $solution = \Ace\Ui\ErrorExplainer::explain($exception);
+                if ($solution !== null) {
+                    $payload['solution'] = $solution;
+                }
+            }
+
             echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             exit;
         }
 
-        // Intelligent deployment diagnostic hints based on exception signatures
-        $hints = [];
-        $msg = $exception->getMessage();
-        if (str_contains($msg, 'Access denied for user') || str_contains($msg, 'Database Connection Failed') || str_contains($msg, 'Connection refused') || str_contains($msg, 'Unknown database') || str_contains($msg, 'SQLSTATE[HY000] [2002]')) {
-            $hints[] = [
-                'title' => 'Database Connection Issue',
-                'action' => 'Verify DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASS in your .env file, and ensure MySQL is active.'
-            ];
-        }
-        if (str_contains($msg, "doesn't exist") || str_contains($msg, 'Base table or view not found') || (str_contains($msg, 'Table ') && str_contains($msg, 'not found'))) {
-            $hints[] = [
-                'title' => 'Pending Database Migrations',
-                'action' => 'Database tables have not been created yet. Run "php ace migrate" in your server terminal or SSH.'
-            ];
-        }
-        if (str_contains($msg, 'Permission denied') || str_contains($msg, 'Failed to open stream') || str_contains($msg, 'mkdir():')) {
-            $hints[] = [
-                'title' => 'Folder Write Permissions',
-                'action' => 'Ensure the web server user can write to storage and uploads. Run: "chmod -R 775 storage" and "chmod -R 775 uploads" in your public directory (public/ or public_html/).'
-            ];
-        }
-        if (str_contains($msg, 'Class "PDO"') || str_contains($msg, 'curl_init') || str_contains($msg, 'finfo_open') || str_contains($msg, 'mb_')) {
-            $hints[] = [
-                'title' => 'Missing PHP Extension',
-                'action' => 'A required PHP extension (pdo_mysql, curl, fileinfo, or mbstring) is disabled or missing in php.ini.'
-            ];
-        }
+        // Intelligent runtime error descriptions & actionable fix suggestions
+        $hints = \Ace\Ui\ErrorExplainer::hints($exception);
 
         $errorData = [
             'exception' => $exception,

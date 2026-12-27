@@ -130,7 +130,12 @@ class ConsoleShell
         } catch (Throwable $e) {
             ob_end_clean();
             echo "❌ Error: " . $e->getMessage() . "\n";
-            echo "   at " . $e->getFile() . ':' . $e->getLine() . "\n\n";
+            echo "   at " . $e->getFile() . ':' . $e->getLine() . "\n";
+            $explanation = \Ace\Ui\ErrorExplainer::formatCli($e);
+            if ($explanation !== '') {
+                echo $explanation;
+            }
+            echo "\n";
             return null;
         }
     }

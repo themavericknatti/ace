@@ -213,12 +213,17 @@ class Logger
             PHP_EOL,
             $exception->getTraceAsString()
         );
-        self::log('exception', $message, [
+        $context = [
             'class' => get_class($exception),
             'file' => $exception->getFile(),
             'line' => $exception->getLine(),
             'error_id' => $errorId,
-        ]);
+        ];
+        $solution = \Ace\Ui\ErrorExplainer::explain($exception);
+        if ($solution !== null) {
+            $context['solution'] = $solution;
+        }
+        self::log('exception', $message, $context);
     }
 }
 

@@ -82,6 +82,10 @@ class QueueWorker
                 } catch (Throwable $e) {
                     $elapsed = round((microtime(true) - $startTime) * 1000, 2);
                     $log("   ❌ Error: " . $e->getMessage() . " ({$elapsed}ms)\n");
+                    $explanation = \Ace\Ui\ErrorExplainer::formatCli($e);
+                    if ($explanation !== '') {
+                        $log($explanation);
+                    }
 
                     $limit = $job->maxAttempts ?? $maxTries;
 

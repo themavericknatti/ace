@@ -33,19 +33,26 @@ class DebugPage
             ? 'Inspect the evidence, copy what you need, then remove the dd() call.'
             : 'Non-halting variable snapshot.';
 
-        $mascot = Mascot::render(
-            'debug',
-            $standalone ? 96 : 72,
-            $standalone ? 'I caught the bug! Here is the evidence.' : 'Peeking at your variables…'
-        );
+        [$mascotMood, $mascotBubble] = self::sparkReaction($vars, !empty($meta['is_dev']), $standalone);
+        $mascot = Mascot::render($mascotMood, $standalone ? 96 : 72, $mascotBubble);
 
         $badges = '';
-        $badges .= '<span class="ace-dd-badge ace-dd-badge-file">'
-            . self::e((string) $meta['file']) . ':' . (int) $meta['line'] . '</span>';
+        $fileLabel = self::e((string) $meta['file']) . ':' . (int) $meta['line'];
+        $absFile = (string) ($meta['abs_file'] ?? '');
+        if ($absFile !== '' && (int) $meta['line'] > 0) {
+            $vscodeHref = 'vscode://file/' . ltrim(str_replace('\\', '/', $absFile), '/') . ':' . (int) $meta['line'];
+            $badges .= '<a class="ace-dd-badge ace-dd-badge-file" href="' . self::e($vscodeHref)
+                . '" title="Open in VS Code">' . $fileLabel . '</a>';
+        } else {
+            $badges .= '<span class="ace-dd-badge ace-dd-badge-file">' . $fileLabel . '</span>';
+        }
         $badges .= '<span class="ace-dd-badge ace-dd-badge-count">'
             . $varCount . ' ' . ($varCount === 1 ? 'variable' : 'variables') . '</span>';
         $badges .= '<span class="ace-dd-badge ace-dd-badge-mem">'
             . self::e((string) $meta['memory']) . ' / ' . self::e((string) $meta['peak']) . ' peak</span>';
+        if (!empty($meta['elapsed'])) {
+            $badges .= '<span class="ace-dd-badge">' . self::e((string) $meta['elapsed']) . '</span>';
+        }
         if (!empty($meta['caller'])) {
             $badges .= '<span class="ace-dd-badge">' . self::e((string) $meta['caller']) . '</span>';
         }
@@ -63,6 +70,12 @@ class DebugPage
         $metaItems .= self::metaItem('Environment', (string) $meta['env']);
         $metaItems .= self::metaItem('PHP', (string) $meta['php']);
         $metaItems .= self::metaItem('Time', (string) $meta['timestamp']);
+        if (isset($meta['db_queries']) && $meta['db_queries'] !== null) {
+            $metaItems .= self::metaItem('DB Queries', (string) $meta['db_queries']);
+        }
+        if (!empty($meta['cache_stats'])) {
+            $metaItems .= self::metaItem('Cache', (string) $meta['cache_stats']);
+        }
         if (!empty($meta['request_id'])) {
             $metaItems .= self::metaItem('Request ID', (string) $meta['request_id']);
         }
@@ -89,7 +102,11 @@ class DebugPage
             if ($size !== '') {
                 $items .= '<span class="dd-node-meta">' . self::e($size) . '</span>';
             }
+            $jsonPayload = json_encode($var, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR);
             $items .= '<span class="ace-dd-item-actions">';
+            if ($jsonPayload !== false) {
+                $items .= '<button type="button" class="ace-dd-copy" data-ace-copy-json="' . self::e($jsonPayload) . '">JSON</button>';
+            }
             $items .= '<button type="button" class="ace-dd-copy" data-ace-copy="#' . self::e($bodyId) . '">Copy</button>';
             $items .= '</span>';
             $items .= '</header>';
@@ -127,9 +144,10 @@ class DebugPage
             . '<main class="ace-dd-list">' . $items . '</main>'
             . '<div class="ace-dd-empty-state" data-ace-dump-empty hidden>No variables match your filter.</div>'
             . '<footer class="ace-dd-footer">'
-            . '<span>Ace Framework v' . $version . ' · ' . self::e($modeLabel) . '</span>'
+            . '<span>Ace Framework v' . $version . ' · ' . self::e($modeLabel) . ' · Tip: php ace compile flags leftover dd() calls</span>'
             . '<span>' . $timestamp . ' · ' . $memory . ' / peak ' . $peak . '</span>'
             . '</footer>'
+            . self::extraScripts()
             . '</div>';
 
         if (!$standalone) {
@@ -164,7 +182,28 @@ class DebugPage
     }
 
     /**
-     * Render terminal output for dd()/dump().
+     * Produce a JSON-safe dump payload for API requests.
+     *
+     * @param array<int, mixed> $vars
+     * @param array<string, mixed> $meta
+     */
+    public static function renderJson(array $vars, array $meta = []): string
+    {
+        $meta = self::context($meta);
+        return (string) json_encode([
+            'debug_dump' => true,
+            'source' => $meta['file'] . ':' . $meta['line'],
+            'elapsed' => $meta['elapsed'] ?? null,
+            'memory' => $meta['memory'],
+            'peak' => $meta['peak'],
+            'db_queries' => $meta['db_queries'] ?? null,
+            'cache' => $meta['cache_stats'] ?? null,
+            'vars' => $vars,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR);
+    }
+
+    /**
+     * Render terminal output for dd()/dump() using CliUi so --no-color/NO_COLOR are respected.
      *
      * @param array<int, mixed> $vars
      * @param array<string, mixed> $meta
@@ -174,24 +213,30 @@ class DebugPage
         $meta = self::context($meta);
         $caller = !empty($meta['caller']) ? ' · ' . $meta['caller'] : '';
 
-        $out = "\n\033[1;95m⚡ Ace Debug Dump\033[0m\033[90m{$caller}\033[0m\n";
-        $out .= "\033[90m   Source: \033[0m" . $meta['file'] . ':' . $meta['line'] . "\n";
-        $out .= "\033[90m   Time:   \033[0m" . $meta['timestamp']
-            . "\033[90m | Memory: \033[0m" . $meta['memory'] . ' (peak ' . $meta['peak'] . ")\n";
-        if (empty($meta['is_dev'])) {
-            $out .= "\033[1;31m   ⚠ WARNING: Debug dump active outside a development environment!\033[0m\n";
+        $out = "\n" . CliUi::bold(CliUi::magenta('⚡ Ace Debug Dump')) . CliUi::dim($caller) . "\n";
+        $out .= CliUi::dim('   Source: ') . $meta['file'] . ':' . $meta['line'] . "\n";
+        $elapsed = !empty($meta['elapsed']) ? CliUi::dim(' | Time: ') . $meta['elapsed'] : '';
+        $out .= CliUi::dim('   At:     ') . $meta['timestamp']
+            . $elapsed
+            . CliUi::dim(' | Memory: ') . $meta['memory'] . ' (peak ' . $meta['peak'] . ")\n";
+        if (isset($meta['db_queries']) && $meta['db_queries'] !== null) {
+            $out .= CliUi::dim('   Stats:  ') . 'DB: ' . $meta['db_queries'] . ' queries'
+                . (!empty($meta['cache_stats']) ? ' · Cache: ' . $meta['cache_stats'] : '') . "\n";
         }
-        $out .= "\033[90m   " . str_repeat('─', 68) . "\033[0m\n";
+        if (empty($meta['is_dev'])) {
+            $out .= CliUi::color('   ⚠ WARNING: Debug dump active outside a development environment!', '1;31') . "\n";
+        }
+        $out .= CliUi::dim('   ' . str_repeat('─', 68)) . "\n";
 
         if (empty($vars)) {
-            $out .= "\033[90m   (no variables passed)\033[0m\n";
+            $out .= CliUi::dim('   (no variables passed)') . "\n";
         }
 
         foreach ($vars as $index => $var) {
             $type = DumpFormatter::typeLabel($var);
             $size = DumpFormatter::sizeInfo($var);
-            $out .= "\033[1;96m   #{$index}\033[0m \033[90m" . $type
-                . ($size !== '' ? ' · ' . $size : '') . "\033[0m\n";
+            $out .= CliUi::bold(CliUi::cyan("   #{$index}")) . ' ' . CliUi::dim($type
+                . ($size !== '' ? ' · ' . $size : '')) . "\n";
             $rendered = DumpFormatter::renderCli($var);
             $out .= '   ' . str_replace("\n", "\n   ", $rendered) . "\n\n";
         }
@@ -221,9 +266,27 @@ class DebugPage
         $file = (string) ($overrides['file'] ?? ($isCli ? ($_SERVER['SCRIPT_FILENAME'] ?? '') : ($_SERVER['SCRIPT_FILENAME'] ?? '')));
         $line = (int) ($overrides['line'] ?? 0);
 
+        $elapsed = null;
+        if (defined('ACE_START_TIME')) {
+            $ms = max(0.0, (hrtime(true) - (int) constant('ACE_START_TIME')) / 1_000_000);
+            $elapsed = number_format($ms, $ms < 10 ? 2 : 1) . ' ms';
+        }
+        $dbQueries = ($app !== null && $app->db !== null && method_exists($app->db, 'getQueryCount'))
+            ? $app->db->getQueryCount()
+            : null;
+        $cacheStats = null;
+        if (class_exists(\Ace\Cache::class) && method_exists(\Ace\Cache::class, 'getStats')) {
+            $cs = \Ace\Cache::getStats();
+            $cacheStats = ($cs['hits'] ?? 0) . ' hit / ' . ($cs['misses'] ?? 0) . ' miss';
+        }
+
         $defaults = [
+            'abs_file' => $file,
             'file' => self::relativePath($file),
             'line' => $line,
+            'elapsed' => $elapsed,
+            'db_queries' => $dbQueries,
+            'cache_stats' => $cacheStats,
             'method' => $isCli ? 'CLI' : (string) ($_SERVER['REQUEST_METHOD'] ?? '—'),
             'uri' => $isCli
                 ? (isset($_SERVER['argv']) && is_array($_SERVER['argv']) ? implode(' ', $_SERVER['argv']) : '—')
@@ -240,10 +303,79 @@ class DebugPage
         ];
 
         $resolved = array_merge($defaults, $overrides);
-        $resolved['file'] = self::relativePath((string) ($overrides['file'] ?? $file));
+        $rawFile = (string) ($overrides['file'] ?? $file);
+        $resolved['abs_file'] = $rawFile;
+        $resolved['file'] = self::relativePath($rawFile);
         $resolved['line'] = (int) ($overrides['line'] ?? $line);
 
         return $resolved;
+    }
+
+    /**
+     * Pick Spark's mood and speech bubble based on what was dumped.
+     *
+     * @param array<int, mixed> $vars
+     * @return array{0: string, 1: string}
+     */
+    protected static function sparkReaction(array $vars, bool $isDev, bool $standalone): array
+    {
+        if (!$isDev) {
+            return ['warning', 'Remove dd() before deploy!'];
+        }
+        foreach ($vars as $var) {
+            if ($var instanceof \Throwable) {
+                return ['error', 'Whoa, an exception!'];
+            }
+        }
+        if (count($vars) === 1) {
+            $only = $vars[0];
+            if ($only === null || $only === []) {
+                return ['curious', 'Hmm… looks empty.'];
+            }
+            if (is_bool($only)) {
+                return ['neutral', 'Boolean check: ' . ($only ? 'true' : 'false')];
+            }
+        }
+        return [
+            'debug',
+            $standalone ? 'I caught the bug! Here is the evidence.' : 'Peeking at your variables…',
+        ];
+    }
+
+    protected static function extraScripts(): string
+    {
+        return <<<HTML
+<script data-ace-dd-extras>(function(){
+  if (window.__aceDdExtrasBound) return;
+  window.__aceDdExtrasBound = true;
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest && e.target.closest('[data-ace-copy-json]');
+    if (!btn || !navigator.clipboard) return;
+    navigator.clipboard.writeText(btn.getAttribute('data-ace-copy-json') || '').then(function () {
+      var prev = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(function () { btn.textContent = prev; }, 1100);
+    });
+  });
+  document.addEventListener('keydown', function (e) {
+    var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea') {
+      if (e.key === 'Escape') { e.target.value = ''; e.target.dispatchEvent(new Event('input', { bubbles: true })); e.target.blur(); }
+      return;
+    }
+    if (e.key === '/') {
+      var input = document.querySelector('[data-ace-dump-search]');
+      if (input) { e.preventDefault(); input.focus(); }
+    } else if (e.key === 'e') {
+      var exp = document.querySelector('[data-ace-dd-action="expand"]');
+      if (exp) exp.click();
+    } else if (e.key === 'c') {
+      var col = document.querySelector('[data-ace-dd-action="collapse"]');
+      if (col) col.click();
+    }
+  });
+})();</script>
+HTML;
     }
 
     protected static function metaItem(string $label, string $value): string
