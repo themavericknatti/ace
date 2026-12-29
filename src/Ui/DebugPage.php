@@ -39,7 +39,8 @@ class DebugPage
         $badges = '';
         $fileLabel = self::e((string) $meta['file']) . ':' . (int) $meta['line'];
         $absFile = (string) ($meta['abs_file'] ?? '');
-        if ($absFile !== '' && (int) $meta['line'] > 0) {
+        $vscodeLinks = filter_var($_ENV['DEBUG_VSCODE_LINKS'] ?? 'false', FILTER_VALIDATE_BOOLEAN);
+        if ($vscodeLinks && $absFile !== '' && (int) $meta['line'] > 0) {
             $vscodeHref = 'vscode://file/' . ltrim(str_replace('\\', '/', $absFile), '/') . ':' . (int) $meta['line'];
             $badges .= '<a class="ace-dd-badge ace-dd-badge-file" href="' . self::e($vscodeHref)
                 . '" title="Open in VS Code">' . $fileLabel . '</a>';
@@ -328,7 +329,7 @@ class DebugPage
             }
         }
         if (count($vars) === 1) {
-            $only = $vars[0];
+            $only = $vars[array_key_first($vars)];
             if ($only === null || $only === []) {
                 return ['curious', 'Hmm… looks empty.'];
             }

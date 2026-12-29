@@ -26,6 +26,8 @@ composer.lock
 # IDE & Editor Settings
 .idea/
 .vscode/
+.postman/
+postman/
 
 # Operating System Files
 .DS_Store
