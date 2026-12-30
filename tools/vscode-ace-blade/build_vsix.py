@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = ROOT.parent.parent
 PACKAGE = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
 OUTPUT = ROOT / f"{PACKAGE['name']}-{PACKAGE['version']}.vsix"
 
@@ -53,6 +54,7 @@ MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
 
 INCLUDE = [
     "package.json",
+    "extension.js",
     "language-configuration.json",
     "README.md",
     "CHANGELOG.md",
@@ -61,6 +63,11 @@ INCLUDE = [
     "syntaxes/ace-blade.tmLanguage.json",
     "syntaxes/ace-injection.tmLanguage.json",
 ]
+
+DOCUMENTATION = {
+    "docs/GUIDE.md": PROJECT_ROOT / "GUIDE.md",
+    "docs/README.md": PROJECT_ROOT / "README.md",
+}
 
 
 def build() -> Path:
@@ -71,6 +78,10 @@ def build() -> Path:
             source = ROOT / relative
             if not source.is_file():
                 raise FileNotFoundError(f"Missing extension file: {relative}")
+            archive.write(source, f"extension/{relative}")
+        for relative, source in DOCUMENTATION.items():
+            if not source.is_file():
+                raise FileNotFoundError(f"Missing framework documentation: {source}")
             archive.write(source, f"extension/{relative}")
     return OUTPUT
 

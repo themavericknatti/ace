@@ -861,13 +861,17 @@ A lightweight extension lives in `tools/vscode-ace-blade/`:
 
 ```bash
 python tools/vscode-ace-blade/build_vsix.py
-code --install-extension tools/vscode-ace-blade/ace-blade-0.1.0.vsix
+code --install-extension tools/vscode-ace-blade/ace-blade-0.2.2.vsix --force
 ```
 
 - Colours Ace directives, `{{ }}` echoes, `{!! !!}` raw echoes, and `{{-- --}}` comments inside existing `views/**/*.php` files (injection grammar) while keeping PHP/HTML highlighting intact.
+- Use **Ace: Open Framework Guide** and **Ace: Open Framework README** from the Command Palette to read bundled documentation offline.
+- Use **Ace: Open View Template** to search and open a `.php` or `.ace` template, or **Ace: Reveal Views Folder** to show the folder in Explorer.
 - Adds a dedicated `ace-blade` language for `.ace` and `.ace.php` files.
 - Ships snippets for sections, loops, components, props, slots, stacks, conditional attributes, validation errors, authorization, forms, and `@dd`.
 - Provides indentation rules between opening/closing block directives.
+
+After installing or updating the VSIX, run **Developer: Reload Window**. Existing `.php` files should remain in PHP language mode; if directive scopes do not appear, use **Developer: Inspect Editor Tokens and Scopes** to check that the extension is enabled and the file is recognized as PHP.
 
 ### Zero-NPM Custom CSS Frameworks (Tailwind & Bootstrap)
 

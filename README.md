@@ -263,11 +263,12 @@ In your Blade templates (`views/**/*.php`):
 #### Vite asset pipeline
 
 `config/vite.php` (or `.env`) controls the pipeline: `VITE_BUILD_DIR`, `VITE_MANIFEST`, `VITE_ASSETS_URL` (CDN prefix), `VITE_DEV_URL`, `VITE_ENTRIES` (default entrypoints so `@vite` can be called bare), `VITE_REACT_REFRESH`, and `VITE_NONCE` (CSP nonce; also `View::setViteNonce($nonce)`). A manifest entry that is missing throws `Ace\Exceptions\ViteManifestException` instead of silently rendering nothing.
-- **VS Code**: build and install the local extension for directive highlighting and snippets:
+- **VS Code**: build and install the local extension for template highlighting, snippets, offline docs, and view-file navigation:
   ```bash
   python tools/vscode-ace-blade/build_vsix.py
-  code --install-extension tools/vscode-ace-blade/ace-blade-0.1.0.vsix
+  code --install-extension tools/vscode-ace-blade/ace-blade-0.2.2.vsix --force
   ```
+  After installation, run **Developer: Reload Window**. The Command Palette includes **Ace: Open Framework Guide**, **Ace: Open Framework README**, **Ace: Open View Template**, and **Ace: Reveal Views Folder**.
 
 ---
 

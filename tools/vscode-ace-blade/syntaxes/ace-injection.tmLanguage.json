@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "scopeName": "ace.directives.injection",
-  "injectionSelector": "L:text.html.php -comment -string, L:text.html.ace-blade -comment -string",
+  "injectionSelector": "L:text.html.php -comment -string, L:text.html.php meta.tag string -comment, L:text.html.ace-blade -comment -string, L:text.html.ace-blade meta.tag string -comment",
   "patterns": [
     { "include": "#blade-comment" },
     { "include": "#raw-echo" },

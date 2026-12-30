@@ -62,7 +62,7 @@ When asked to create a feature, generate ALL of these:
 - Use `@json($data)` for script-safe JSON; `{{ $var }}` escapes safely, use `{!! !!}` or `html('...')` for trusted HTML
 - Use `{{-- comment --}}` for template comments; `@verbatim ... @endverbatim` for raw output
 - Use `php ace view:lint` to check templates for unbalanced directives
-- VS Code: install `tools/vscode-ace-blade/ace-blade-0.1.0.vsix` for Ace directive highlighting and snippets
+- VS Code: build/install `tools/vscode-ace-blade/ace-blade-0.2.2.vsix` for Ace directive highlighting, bundled docs, and view-file commands
 
 
 ## Validation Syntax

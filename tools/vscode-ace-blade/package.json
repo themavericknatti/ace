@@ -1,10 +1,17 @@
 {
   "name": "ace-blade",
   "displayName": "Ace Blade — Views",
-  "description": "Colourful syntax highlighting, snippets, and directive support for Ace PHP MVC view templates.",
-  "version": "0.1.0",
+  "description": "Ace view-template highlighting, snippets, offline framework docs, and quick access to view files.",
+  "version": "0.2.2",
   "publisher": "acex",
   "license": "MIT",
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCommand:ace.openGuide",
+    "onCommand:ace.openReadme",
+    "onCommand:ace.openViewTemplate",
+    "onCommand:ace.openViewsFolder"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/themavericknatti/ace"
@@ -27,6 +34,24 @@
     "syntax"
   ],
   "contributes": {
+    "commands": [
+      {
+        "command": "ace.openGuide",
+        "title": "Ace: Open Framework Guide"
+      },
+      {
+        "command": "ace.openReadme",
+        "title": "Ace: Open Framework README"
+      },
+      {
+        "command": "ace.openViewTemplate",
+        "title": "Ace: Open View Template"
+      },
+      {
+        "command": "ace.openViewsFolder",
+        "title": "Ace: Reveal Views Folder"
+      }
+    ],
     "languages": [
       {
         "id": "ace-blade",
@@ -58,7 +83,7 @@
           "text.html.php",
           "text.html.ace-blade"
         ],
-        "injectionSelector": "L:text.html.php -comment -string, L:text.html.ace-blade -comment -string"
+        "injectionSelector": "L:text.html.php -comment -string, L:text.html.php meta.tag string -comment, L:text.html.ace-blade -comment -string, L:text.html.ace-blade meta.tag string -comment"
       }
     ],
     "snippets": [

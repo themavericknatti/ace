@@ -12,7 +12,7 @@ Colourful syntax highlighting and snippets for **Ace PHP MVC** view templates.
 
 ## Install (local build)
 
-Build the `.vsix` (already generated next to this README):
+Build the latest `.vsix` next to this README:
 
 ```bash
 python tools/vscode-ace-blade/build_vsix.py
@@ -21,12 +21,12 @@ python tools/vscode-ace-blade/build_vsix.py
 Install it into VS Code:
 
 ```bash
-code --install-extension tools/vscode-ace-blade/ace-blade-0.1.0.vsix
+code --install-extension tools/vscode-ace-blade/ace-blade-0.2.2.vsix --force
 ```
 
 Or in VS Code: **Extensions → … → Install from VSIX…** and pick the file.
 
-Then reload VS Code. Open any `views/**/*.php` file — directives should now be bright and readable.
+Then run **Developer: Reload Window** in VS Code. Keep existing `.php` views in PHP language mode; the extension injects Ace highlighting without replacing PHP/HTML support. `.ace` files use the dedicated Ace Blade language automatically.
 
 ## Using `.ace` files
 
@@ -56,6 +56,16 @@ Pair the extension with the framework linter:
 php ace view:lint          # checks views/ for unbalanced directives
 php ace view:lint --json   # machine-readable output for CI
 ```
+
+## Quick access
+
+Open the Command Palette (`Ctrl+Shift+P`) and choose:
+
+- **Ace: Open Framework Guide** or **Ace: Open Framework README** — opens bundled, offline copies of the framework docs.
+- **Ace: Open View Template** — searches the current workspace's `views/` tree and opens the selected `.php` or `.ace` template.
+- **Ace: Reveal Views Folder** — reveals the workspace's `views/` folder in Explorer.
+
+If directives still look uncolored, run **Developer: Inspect Editor Tokens and Scopes** over a directive. In a PHP view, verify the editor is using PHP and the Ace extension is enabled; then run **Developer: Reload Window** after installing the VSIX.
 
 ## Syntax scopes
 
