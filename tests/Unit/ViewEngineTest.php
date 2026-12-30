@@ -124,6 +124,51 @@ class ViewEngineTest extends TestCase
         $this->assertStringContainsString('@click="open = true"', $html);
     }
 
+    public function test_compiled_cache_recompiles_when_source_changes_without_timestamp_change(): void
+    {
+        $this->viewFile('freshness', 'first');
+        $source = $this->viewsDir . '/freshness.php';
+        $sourceTime = time() - 60;
+        touch($source, $sourceTime);
+
+        $this->assertSame('first', $this->view->render('freshness'));
+
+        file_put_contents($source, 'updated');
+        touch($source, $sourceTime);
+
+        $freshView = new View($this->viewsDir, $this->cacheDir);
+        $this->assertSame('updated', $freshView->render('freshness'));
+    }
+
+    public function test_custom_compiler_directive_renders_generated_php(): void
+    {
+        $this->view->directive('upper', static fn(string $expression): string =>
+            'echo strtoupper(' . $expression . ');'
+        );
+        $this->viewFile('custom_directive', '@upper($name)');
+
+        $this->assertSame('ACE', $this->view->render('custom_directive', ['name' => 'Ace']));
+
+        $freshView = (new View($this->viewsDir, $this->cacheDir))->directive(
+            'upper',
+            static fn(string $expression): string => 'echo strtolower(' . $expression . ');'
+        );
+        $this->assertSame('ace', $freshView->render('custom_directive', ['name' => 'Ace']));
+    }
+
+    public function test_custom_directive_cache_tracks_captured_compiler_values(): void
+    {
+        $this->viewFile('captured_directive', '@prefix($name)');
+        $makeCompiler = static fn(string $prefix): callable => static fn(string $expression): string =>
+            'echo ' . var_export($prefix, true) . ' . ' . $expression . ';';
+
+        $firstView = (new View($this->viewsDir, $this->cacheDir))->directive('prefix', $makeCompiler('A'));
+        $secondView = (new View($this->viewsDir, $this->cacheDir))->directive('prefix', $makeCompiler('B'));
+
+        $this->assertSame('AAce', $firstView->render('captured_directive', ['name' => 'Ace']));
+        $this->assertSame('BAce', $secondView->render('captured_directive', ['name' => 'Ace']));
+    }
+
     public function test_php_directives_inline_and_block(): void
     {
         $this->viewFile('php', '@php($a = 2; $b = 3;)@php $sum = $a + $b; @endphp{{ $sum }}');
@@ -393,7 +438,37 @@ class ViewEngineTest extends TestCase
         $this->assertSame('Hello Ace', $this->view->render('cache', ['name' => 'Ace']));
         $this->assertCount(1, glob($this->cacheDir . '/*.php') ?: []);
 
+        $cachedView = new class($this->viewsDir, $this->cacheDir) extends View {
+            public int $compileCalls = 0;
+
+            public function compileString(string $content, string $salt = ''): string
+            {
+                $this->compileCalls++;
+                return parent::compileString($content, $salt);
+            }
+        };
+        $this->assertSame('Hello Ace', $cachedView->render('cache', ['name' => 'Ace']));
+        $this->assertSame(0, $cachedView->compileCalls);
+
         $this->assertSame(1, $this->view->clearCache());
         $this->assertCount(0, glob($this->cacheDir . '/*.php') ?: []);
+    }
+
+    public function test_garbage_collection_removes_older_compiler_artifacts(): void
+    {
+        $this->viewFile('versioned_cache', 'current');
+        $this->view->render('versioned_cache');
+
+        $legacyCache = $this->cacheDir . '/legacy.php';
+        $source = str_replace('\\', '/', $this->viewsDir . '/versioned_cache.php');
+        file_put_contents(
+            $legacyCache,
+            "<?php // Source: {$source} ?>\n<?php // AceViewCompiler: 2.1 ?>\n"
+        );
+
+        $this->view->garbageCollectCache();
+
+        $this->assertFileDoesNotExist($legacyCache);
+        $this->assertCount(1, glob($this->cacheDir . '/*.php') ?: []);
     }
 }

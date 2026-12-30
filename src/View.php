@@ -8,7 +8,7 @@ use Exception;
 
 class View
 {
-    public const COMPILER_VERSION = '2.1';
+    public const COMPILER_VERSION = '2.2';
 
     private string $viewsDir;
     private string $cacheDir;
@@ -26,6 +26,8 @@ class View
 
     private array $resolvedViews = [];
     private array $compiledViews = [];
+    private array $directives = [];
+    private ?string $directiveCacheSignature = null;
 
     private static array $shared = [];
     private static array $composers = [];
@@ -35,6 +37,23 @@ class View
         $this->viewsDir = $viewsDir;
         $this->cacheDir = $cacheDir;
         $this->templates = $templates;
+    }
+
+    /**
+     * Register a compiler directive. The callback receives the raw argument
+     * expression and must return PHP code without opening or closing tags.
+     */
+    public function directive(string $name, callable $compiler): static
+    {
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $name)) {
+            throw new \InvalidArgumentException('View directive names must be valid identifiers.');
+        }
+
+        $this->directives[strtolower($name)] = $compiler;
+        $this->directiveCacheSignature = null;
+        $this->compiledViews = [];
+
+        return $this;
     }
 
     // =========================================================================
@@ -1260,26 +1279,150 @@ HTML;
         }
 
         $cacheFile = $this->cacheDir . '/' . md5($filePath . '|ace-view-' . self::COMPILER_VERSION) . '.php';
-
-        $shouldCompile = !file_exists($cacheFile) || filesize($cacheFile) === 0;
-        if (!$shouldCompile) {
-            clearstatcache(true, $filePath);
-            clearstatcache(true, $cacheFile);
-            $shouldCompile = @filemtime($filePath) >= @filemtime($cacheFile);
+        $sourceHash = @hash_file('sha256', $filePath);
+        if ($sourceHash === false) {
+            throw new Exception("Unable to read view template '$filePath'.", 500);
         }
 
+        $directiveSignature = $this->getDirectiveCacheSignature();
+        $shouldCompile = !is_file($cacheFile)
+            || filesize($cacheFile) === 0
+            || !$this->compiledCacheIsFresh($cacheFile, $filePath, $sourceHash, $directiveSignature);
+
         if ($shouldCompile) {
-            $content = (string) @file_get_contents($filePath);
+            $content = @file_get_contents($filePath);
+            if ($content === false) {
+                throw new Exception("Unable to read view template '$filePath'.", 500);
+            }
+
+            $sourceHash = hash('sha256', $content);
             $sourceComment = "<?php // Source: " . str_replace('\\', '/', $filePath) . " ?>\n";
             $versionComment = "<?php // AceViewCompiler: " . self::COMPILER_VERSION . " ?>\n";
-            $compiledContent = $sourceComment . $versionComment . $this->compileString($content, $filePath);
-            file_put_contents($cacheFile, $compiledContent, LOCK_EX);
+            $sourceHashComment = "<?php // AceViewSourceHash: {$sourceHash} ?>\n";
+            $directiveComment = "<?php // AceViewDirectives: {$directiveSignature} ?>\n";
+            $compiledContent = $sourceComment . $versionComment . $sourceHashComment . $directiveComment
+                . $this->compileString($content, $filePath);
+
+            $temporaryFile = @tempnam($this->cacheDir, 'ace-view-');
+            if ($temporaryFile === false) {
+                throw new Exception("Unable to create compiled view cache for '$filePath'.", 500);
+            }
+
+            try {
+                $written = @file_put_contents($temporaryFile, $compiledContent, LOCK_EX);
+                if ($written !== strlen($compiledContent) || !@rename($temporaryFile, $cacheFile)) {
+                    throw new Exception("Unable to write compiled view cache for '$filePath'.", 500);
+                }
+            } finally {
+                if (is_file($temporaryFile)) {
+                    @unlink($temporaryFile);
+                }
+            }
+
             if (function_exists('opcache_invalidate')) {
                 @opcache_invalidate($cacheFile, true);
             }
         }
 
         return $this->compiledViews[$filePath] = $cacheFile;
+    }
+
+    private function compiledCacheIsFresh(
+        string $cacheFile,
+        string $sourceFile,
+        string $sourceHash,
+        string $directiveSignature
+    ): bool {
+        $handle = @fopen($cacheFile, 'r');
+        if ($handle === false) {
+            return false;
+        }
+
+        $expectedHeaders = [
+            '<?php // Source: ' . str_replace('\\', '/', $sourceFile) . ' ?>',
+            '<?php // AceViewCompiler: ' . self::COMPILER_VERSION . ' ?>',
+            '<?php // AceViewSourceHash: ' . $sourceHash . ' ?>',
+            '<?php // AceViewDirectives: ' . $directiveSignature . ' ?>',
+        ];
+
+        try {
+            foreach ($expectedHeaders as $expectedHeader) {
+                $line = fgets($handle);
+                if ($line === false || rtrim($line, "\r\n") !== $expectedHeader) {
+                    return false;
+                }
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        return true;
+    }
+
+    private function getDirectiveCacheSignature(): string
+    {
+        if ($this->directiveCacheSignature !== null) {
+            return $this->directiveCacheSignature;
+        }
+
+        $signature = [];
+        foreach ($this->directives as $name => $compiler) {
+            if ($compiler instanceof Closure) {
+                $reflection = new \ReflectionFunction($compiler);
+            } elseif (is_array($compiler)) {
+                $reflection = new \ReflectionMethod($compiler[0], $compiler[1]);
+            } elseif (is_string($compiler) && str_contains($compiler, '::')) {
+                [$class, $method] = explode('::', $compiler, 2);
+                $reflection = new \ReflectionMethod($class, $method);
+            } elseif (is_string($compiler)) {
+                $reflection = new \ReflectionFunction($compiler);
+            } else {
+                $reflection = new \ReflectionMethod($compiler, '__invoke');
+            }
+
+            $file = $reflection->getFileName();
+            $fileHash = is_string($file) && is_file($file) ? (hash_file('sha256', $file) ?: '') : '';
+            $compilerState = [];
+            if ($compiler instanceof Closure) {
+                $compilerState = $this->normalizeDirectiveState($reflection->getStaticVariables());
+            } elseif (is_array($compiler) && is_object($compiler[0] ?? null)) {
+                $compilerState = $this->normalizeDirectiveState($compiler[0]);
+            } elseif (is_object($compiler)) {
+                $compilerState = $this->normalizeDirectiveState($compiler);
+            }
+
+            $signature[] = implode('|', [
+                $name,
+                $reflection->getName(),
+                (string) $reflection->getStartLine(),
+                (string) $reflection->getEndLine(),
+                is_string($file) ? $file : '',
+                $fileHash,
+                hash('sha256', serialize($compilerState)),
+            ]);
+        }
+
+        return $this->directiveCacheSignature = hash('sha256', implode("\n", $signature));
+    }
+
+    private function normalizeDirectiveState(mixed $value): mixed
+    {
+        if (is_array($value)) {
+            foreach ($value as $key => $entry) {
+                $value[$key] = $this->normalizeDirectiveState($entry);
+            }
+            return $value;
+        }
+
+        if (is_object($value)) {
+            return ['object' => get_class($value), 'id' => spl_object_id($value)];
+        }
+
+        if (is_resource($value)) {
+            return ['resource' => get_resource_type($value), 'id' => get_resource_id($value)];
+        }
+
+        return $value;
     }
 
     /**
@@ -1329,10 +1472,15 @@ HTML;
                 $handle = @fopen($file, 'r');
                 if ($handle) {
                     $firstLine = fgets($handle);
+                    $versionLine = fgets($handle);
                     fclose($handle);
                     if (preg_match('/\/\/ Source: (.+?) \?>/', (string) $firstLine, $matches)) {
                         $sourcePath = $matches[1];
-                        if (!file_exists($sourcePath)) {
+                        $hasCurrentCompiler = preg_match(
+                            '/\/\/ AceViewCompiler: ' . preg_quote(self::COMPILER_VERSION, '/') . ' \?>/',
+                            (string) $versionLine
+                        );
+                        if (!file_exists($sourcePath) || ($versionLine !== false && !$hasCurrentCompiler)) {
                             @unlink($file);
                         }
                     }
@@ -1692,7 +1840,7 @@ HTML;
                 return '<?php dump(' . $args . '); ?>';
         }
 
-        return null;
+        return $this->compileCustomDirective($name, $args);
     }
 
     /**
@@ -1794,7 +1942,22 @@ HTML;
                 return '<?php dump(); ?>';
         }
 
-        return null;
+        return $this->compileCustomDirective($name, '');
+    }
+
+    private function compileCustomDirective(string $name, string $arguments): ?string
+    {
+        $compiler = $this->directives[strtolower($name)] ?? null;
+        if ($compiler === null) {
+            return null;
+        }
+
+        $code = $compiler($arguments);
+        if (!is_string($code)) {
+            throw new \UnexpectedValueException("View directive '@{$name}' must return PHP code as a string.");
+        }
+
+        return '<?php ' . $code . ' ?>';
     }
 
     /**

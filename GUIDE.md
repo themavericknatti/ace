@@ -803,7 +803,14 @@ Views live in `views/` and use a **Blade-like template syntax** compiled to PHP.
 - **Clean scope**: templates only see supplied view data and `$this`; internal renderer variables never leak into `@include` partials.
 - **Safer `@error`**: reads Model validation errors, an `$errors` variable, and the session flash error bag (dot notation supported, e.g. `@error('user.email')`). `old()` supports both `_old_input` and `old` flash bags plus dot notation.
 - **Nested renders**: calling `render()` inside a view (e.g. paginator partials) preserves the outer layout and section state.
-- **Compiled cache**: cache filenames include `View::COMPILER_VERSION`, resolved view paths and compiled paths are cached per request, and `php ace view:clear` stays available.
+- **Compiler extensions**: register app-specific directives on the view instance; callbacks receive the raw argument expression and return PHP code without PHP tags:
+  ```php
+  $app->view->directive('upper', static fn(string $expression): string =>
+      'echo \\Ace\\View::escape(strtoupper(' . $expression . '));'
+  );
+  // Use in a template: @upper($user->name)
+  ```
+- **Compiled cache**: source-content and compiler-directive fingerprints prevent stale output when timestamps are preserved; cache writes use an atomic replacement, compiler-version changes invalidate old artifacts, and `php ace view:clear` clears the cache for deployments.
 - **Directory-independent directives**: raw PHP blocks (`<?php ... ?>`), `@verbatim`, and unknown at-rules (`@media`, `@keyframes`, `@click`) pass through untouched.
 
 ### View Linting (`view:lint`)
