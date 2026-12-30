@@ -38,6 +38,8 @@ class CliUiTest extends TestCase
         $this->assertStringContainsString('Compiler & Quality', $help);
         $this->assertStringContainsString('Database & Schema', $help);
         $this->assertStringContainsString('compile:watch', $help);
+        $this->assertStringContainsString('ui:install', $help);
+        $this->assertStringContainsString('ui:install [ace|bootstrap|tailwind] [--force]', $help);
     }
 
     public function testSuggestFindsClosestCommand(): void

@@ -843,6 +843,64 @@ Views live in `views/` and use a **Blade-like template syntax** compiled to PHP.
 - **Compiled cache**: source-content and compiler-directive fingerprints prevent stale output when timestamps are preserved; cache writes use an atomic replacement, compiler-version changes invalidate old artifacts, and `php ace view:clear` clears the cache for deployments.
 - **Directory-independent directives**: raw PHP blocks (`<?php ... ?>`), `@verbatim`, and unknown at-rules (`@media`, `@keyframes`, `@click`) pass through untouched.
 
+### Ready-made UI Component Kit
+
+Ace ships optional reusable view components in three visual presets. Install one into your project with:
+
+```bash
+php ace ui:install                          # Ace-default styles (the default)
+php ace ui:install tailwind                 # Tailwind utility classes
+php ace ui:install bootstrap                # Bootstrap 5 classes
+```
+
+The component templates are bundled in `src/Ui/ComponentKitTemplates.php`; no view or stylesheet files are added to the skeleton until you run the installer. It copies `navbar.php`, `footer.php`, `button.php`, `badge.php`, `alert.php`, `card.php`, `input.php`, `textarea.php`, and `nav-link.php` to `views/components/ui/`. The `ace` preset also generates `public/assets/css/ace-ui.css`. Existing files are preserved by default; use `--force` to replace installed kit files, for example `php ace ui:install tailwind --force`. Review local edits before using `--force`.
+
+The component names and public props are the same in each preset, so views can use one API:
+
+```php
+@component('components/ui/button', ['variant' => 'primary', 'size' => 'lg', 'type' => 'submit'])
+    Save changes
+@endcomponent
+
+@component('components/ui/badge', ['tone' => 'success'])
+    Active
+@endcomponent
+
+@component('components/ui/alert', ['type' => 'warning', 'title' => 'Review required'])
+    Check the highlighted fields before saving.
+@endcomponent
+
+@component('components/ui/navbar', ['brand' => config('app.name', 'Ace'), 'href' => '/'])
+    @component('components/ui/nav-link', ['href' => '/dashboard', 'active' => true])Dashboard@endcomponent
+    @slot('actions')
+        @component('components/ui/button', ['variant' => 'outline'])Sign in@endcomponent
+    @endslot
+@endcomponent
+
+@component('components/ui/card', ['title' => 'Account', 'subtitle' => 'Profile settings'])
+    @component('components/ui/input', ['name' => 'email', 'label' => 'Email address', 'type' => 'email', 'required' => true])
+    @endcomponent
+    @slot('footer')
+        @component('components/ui/button', ['variant' => 'primary', 'type' => 'submit'])Save@endcomponent
+    @endslot
+@endcomponent
+
+@component('components/ui/textarea', ['name' => 'bio', 'label' => 'Biography', 'error' => $errors['bio'] ?? null])
+@endcomponent
+
+@component('components/ui/nav-link', ['href' => '/dashboard', 'active' => true])
+    Dashboard
+@endcomponent
+
+@component('components/ui/footer', ['text' => '© 2026 Ace'])
+    Privacy · Terms
+@endcomponent
+```
+
+Supported button variants are `primary`, `secondary`, `success`, `danger`, `outline`, and `ghost`; sizes are `sm`, `md`, and `lg`. Badge tones are `info`, `success`, `warning`, `danger`, and `neutral`. Inputs and textareas accept `name`, `label`, `value`, `placeholder`, `help`, `error`, `required`, `id`, and `class`; errors are escaped and shown next to the field. Cards accept `title` and `subtitle` props plus optional `header` and `footer` named slots. Components escape text and attribute values; their slots use Ace's normal slot behavior.
+
+The `ace` preset copies `public/assets/css/ace-ui.css`; add `<link rel="stylesheet" href="/assets/css/ace-ui.css">` to the page layout to activate it. Its signature deep-teal, citrus-lime, and warm-coral palette is deliberately distinct from the Bootstrap and Tailwind defaults. Gradient buttons, lifted cards, a jewel-toned navbar, animated hover/press states, and clear keyboard-focus rings give the components a polished identity; transitions are disabled or simplified when the visitor requests reduced motion. Fields use fluid widths, and navbar/footer content wraps on narrower screens. Bootstrap and Tailwind variants only provide component markup/classes and do not create or download a stylesheet: load the framework in the layout with `@css` (configured by `CSS_FRAMEWORK`), `@css('tailwind')`, or `@css('bootstrap')`; `@tailwind` and `@bootstrap` are also available. The Ace kit provides fluid/wrapping layouts rather than a collapsible hamburger menu or a complete page grid, so add your own responsive layout where needed. Tailwind classes can be extended with responsive utilities through each component's `class` prop.
+
 ### View Linting (`view:lint`)
 
 Check templates for unbalanced or misplaced directives before runtime:
@@ -1254,6 +1312,7 @@ php ace migrate:status       # Show migration status
 | `php ace db:seed` | Run database seeders |
 | `php ace view:clear` | Clear compiled view cache |
 | `php ace view:lint [path] [--json]` | Lint view templates for unbalanced directives |
+| `php ace ui:install [ace\|bootstrap\|tailwind] [--variant=NAME] [--force]` | Install ready-made view components for a CSS style |
 | `php ace config:cache` | Cache resolved configuration for production |
 | `php ace config:clear` | Remove cached configuration |
 | `php ace cache:clear` | Flush application cache entries |

@@ -18,7 +18,7 @@
 - 🛡️ **Defensive Security & Validation**: Strict request validation via `FormRequest`, XSS sanitization, CSRF protection, and API key management.
 - 🔐 **Policies & Gate Authorization**: Auto-discovered model policies (`app/Policies`), `Gate::allows/authorize`, `@can` view directives, route middleware, and controller/FormRequest helpers.
 - 🧱 **Model-Driven Cross-Platform Schema**: Fluent `Blueprint` definitions compiling to MySQL/SQLite/PostgreSQL, live schema diff/check, safe sync, derived casts/validation, and `schema:check`/`schema:sync`/`schema:sql` CLI commands.
-- 🎨 **Multi-Template Presentation Layer**: Ace’s compiled view engine includes `@extends`/`@section`, components + `@props` + slots, `@push`/`@stack`/`@once`, `$loop` metadata, `@class`/`@style`/`@json`, `@vite` (+ `@viteReactRefresh`), `@checked`/`@selected`/`@disabled`, app-registered compiler directives, content-aware atomic cache, shared data/composers, `view:lint`, and a VS Code highlighting/snippets extension.
+- 🎨 **Multi-Template Presentation Layer**: Ace’s compiled view engine includes `@extends`/`@section`, components + `@props` + slots, a ready-made Tailwind/Bootstrap/Ace UI component kit, `@push`/`@stack`/`@once`, `$loop` metadata, `@class`/`@style`/`@json`, `@vite` (+ `@viteReactRefresh`), app-registered compiler directives, content-aware atomic cache, `view:lint`, and a VS Code highlighting/snippets extension.
 - 🌍 **Localization**: File-based translations (`lang/{locale}/*.php`, `lang/{locale}.json`) with fallback locale, `:placeholder` replacement, `trans()`/`lang()` helpers, and `@lang`.
 - ⏰ **Task Scheduler**: Cron-style scheduled tasks (`routes/console.php`) with fluent frequencies, `when()` guards, overlap locks, `php ace schedule:run` and `schedule:list`.
 - 📦 **Background Job Queue**: File/Database-backed worker queues for asynchronous background task execution.
@@ -259,6 +259,42 @@ In your Blade templates (`views/**/*.php`):
 - `@includeFirst(['admin/nav', 'nav'])` includes the first view that exists.
 - `@lang('messages.welcome', ['app' => 'Ace'])` translates with the active locale (`lang/{locale}/*.php`).
 - `php ace view:lint [path] [--json]` checks templates for unbalanced/duplicate directives.
+
+#### Ready-made UI component kit
+
+Install reusable navbar, footer, button, badge, alert, card, input, textarea, and navigation-link templates in the style your app uses:
+
+```bash
+php ace ui:install                              # Ace-default styles
+php ace ui:install tailwind                     # Tailwind utility classes
+php ace ui:install bootstrap                    # Bootstrap 5 classes
+```
+
+Every preset exposes the same component names and props:
+
+```php
+@component('components/ui/button', ['variant' => 'primary', 'size' => 'lg'])
+    Save changes
+@endcomponent
+
+@component('components/ui/alert', ['type' => 'success', 'title' => 'Saved'])
+    Your changes are ready.
+@endcomponent
+
+@component('components/ui/navbar', ['brand' => config('app.name', 'Ace'), 'href' => '/'])
+    @component('components/ui/nav-link', ['href' => '/dashboard', 'active' => true])Dashboard@endcomponent
+    @slot('actions')
+        @component('components/ui/button', ['variant' => 'outline'])Sign in@endcomponent
+    @endslot
+@endcomponent
+
+@component('components/ui/card', ['title' => 'Profile'])
+    Account details
+    @slot('footer')Updated just now@endslot
+@endcomponent
+```
+
+The preset templates are bundled in Ace's `src/Ui` core and copied into the skeleton only when the command runs. It creates files under `views/components/ui/` and does not replace existing files unless `--force` is passed. The `ace` preset also installs `public/assets/css/ace-ui.css`; link it from your layout with `<link rel="stylesheet" href="/assets/css/ace-ui.css">`. Ace has its own deep-teal, citrus-lime, and warm-coral palette—not Bootstrap or Tailwind's default look—with gradient buttons, lifted cards, glowing focus rings, and animated hover/press states. Motion is subtle and automatically reduced for visitors who prefer reduced motion; the fields are fluid and navbar/footer content wraps on narrow screens. Tailwind and Bootstrap presets install component markup/classes only—Tailwind does not create a stylesheet—and can use `@css('tailwind')` or `@css('bootstrap')` (or the matching framework directives) in your layout. The kit wraps content but does not provide a collapsible mobile menu or a complete page grid. See [GUIDE.md](GUIDE.md) for all props, form validation examples, responsive-layout details, and update behavior.
 
 #### Vite asset pipeline
 
