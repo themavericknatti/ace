@@ -78,6 +78,7 @@ class FrameworkCompiler
         $issues = [];
         $scanned = 0;
         $cachedCount = 0;
+        $changed = $fresh;
 
         foreach ($files as $absPath) {
             $relPath = $this->relativePath($absPath);
@@ -96,6 +97,7 @@ class FrameworkCompiler
             }
 
             $scanned++;
+            $changed = true;
             $fileIssues = $this->inspectFile($absPath, $relPath);
             $this->cache[$relPath] = [
                 'mtime' => $mtime,
@@ -112,6 +114,17 @@ class FrameworkCompiler
         foreach (array_keys($this->cache) as $cachedRel) {
             if (!isset($seen[$cachedRel])) {
                 unset($this->cache[$cachedRel]);
+                $changed = true;
+            }
+        }
+
+        if (!$changed) {
+            $cachedReport = self::loadReport($this->rootDir);
+            if ($cachedReport !== null) {
+                $cachedReport['duration_ms'] = round((hrtime(true) - $start) / 1_000_000, 2);
+                $cachedReport['files_scanned'] = $scanned;
+                $cachedReport['files_cached'] = $cachedCount;
+                return $cachedReport;
             }
         }
 

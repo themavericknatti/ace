@@ -91,6 +91,25 @@ class FrameworkCompilerTest extends TestCase
         $this->assertSame(0, FrameworkCompiler::loadReport($this->tempRoot)['warning_count']);
     }
 
+    public function testUnchangedIncrementalCompileReusesTheReportWithoutRewritingIt(): void
+    {
+        $file = $this->tempRoot . '/app/Controllers/StableController.php';
+        file_put_contents($file, "<?php\nnamespace App\\Controllers;\nclass StableController {}\n");
+
+        $compiler = new FrameworkCompiler($this->tempRoot);
+        $compiler->compile(fresh: true, writeReport: true);
+        $reportFile = $compiler->reportPath();
+        $oldTimestamp = time() - 120;
+        touch($reportFile, $oldTimestamp);
+        clearstatcache(true, $reportFile);
+
+        $cached = $compiler->compile(fresh: false, writeReport: true);
+
+        $this->assertSame(0, $cached['files_scanned']);
+        $this->assertSame(1, $cached['files_cached']);
+        $this->assertSame($oldTimestamp, filemtime($reportFile));
+    }
+
     public function testDetectsUnusedAndUndefinedVariablesUnreachableCodeAndDuplicateKeys(): void
     {
         $code = <<<'PHP'

@@ -45,6 +45,7 @@
 32. [Framework Compiler & Dev Speed Tracker](#32-framework-compiler--dev-speed-tracker)
 33. [Built-In Utility Helpers](#33-built-in-utility-helpers)
 34. [HTTP Tests, Route Binding & API Pagination](#34-http-tests-route-binding--api-pagination)
+35. [Ace Live Partial Requests](#35-ace-live-partial-requests)
 
 ---
 
@@ -3289,12 +3290,12 @@ php ace compile:watch --interval=1
 
 Both tools run **only in `local` / `development` / `dev` mode**, are skipped on API/CLI requests, and render inside isolated **Shadow DOM** roots (`:host { all: initial; }`) so they never affect your app's CSS or templates:
 
-- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. Development HTML requests incrementally refresh the report against current source contents, so fixed or removed diagnostics disappear on the next page load without `php ace compile --fresh`; incomplete reports ask you to reload the page. When the Speed Tracker is active, the overlay starts hidden and opens when you click the error/warning count badge or **Open full compiler report** in Spark's insights. Press `ESC` or click **Dismiss** to close.
+- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. Full development HTML requests refresh the report against current source contents, so fixed or removed diagnostics disappear on the next page load without `php ace compile --fresh`; when source hashes are unchanged, Ace reuses the saved report without rerunning cross-file analysis or rewriting cache files. Fragment/API responses skip this work. When the Speed Tracker is active, the overlay starts hidden and opens when you click the error/warning count badge or **Open full compiler report** in Spark's insights. Press `ESC` or click **Dismiss** to close.
 - **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh/Ym` hit/miss badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting). Page Insights includes a request waterfall for global/route middleware, route matching/binding/handler, and template rendering; it also highlights slow SQL and shows recent route timings.
   - **Drag** the card to snap it to any corner (persisted in `localStorage`).
   - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with request/runtime details, compiler diagnostic messages, clickable in-project source locations, suggested fixes, a **Copy diagnostic report** action, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**. The report includes sanitized SQL and no bound values.
   - The browser panel records JavaScript errors, rejected promises, failed fetch/XHR calls, and API response statuses locally in the page; request query strings, bodies, and headers are not captured. It keeps at most 12 recent route timing summaries in browser `localStorage`.
-  - In development, Spark polls `/.ace/live-reload` every 2.2 seconds and reloads when a content fingerprint changes under `app/`, `config/`, `routes/`, `src/`, `views/`, or `public/assets/`. Disable it with `devtools.live_reload=false`; this probe is unavailable outside development and does not change API responses.
+  - In development, Spark polls `/.ace/live-reload` every 2.2 seconds and reloads when watched paths, file timestamps, or file sizes change under `app/`, `config/`, `routes/`, `src/`, `views/`, or `public/assets/`. This lightweight metadata fingerprint avoids reading every file on each poll; the compiler still uses content hashes for accurate diagnostics. Disable reload with `devtools.live_reload=false`; the probe is unavailable outside development and does not change API responses.
   - Moods: `happy` (`< 100 ms`), `neutral` (`100–300 ms`), `curious` (`300–700 ms`), `error` (`>= 700 ms` or compile errors), `warning` (compile warnings, prioritized over latency), `sleep` (idle), and `celebrate`.
 
 ```env
@@ -3579,3 +3580,277 @@ fingerprint-only `/.ace/live-reload` endpoint is polled every 2.2 seconds to
 reload after content changes in `app/`, `config/`, `routes/`, `src/`, `views/`,
 or `public/assets/`; set `devtools.live_reload` to `false` to disable it.
 These tools are not injected into API responses or production pages.
+
+---
+
+## 35. Ace Live Partial Requests
+
+Ace Live is a small, optional browser helper for server-rendered interactions.
+It uses `fetch()` and HTML fragments rather than a client-side component runtime:
+routes, controllers, validation, middleware, models, and database access remain
+ordinary Ace code. The browser script is kept in core until a project installs
+it:
+
+```bash
+php ace live:install
+```
+
+Add `@aceLive` near the end of the layout, before `</body>`. Existing assets are
+preserved by default; `php ace live:install --force` replaces the installed
+script. If using a CSRF meta tag, place it in the document `<head>`:
+
+```php
+<meta name="csrf-token" content="<?= e(csrf_token()) ?>">
+```
+
+### Fetch a route into a container
+
+Mark a link or form with a method attribute and name the target with a CSS
+selector. The link still has a normal `href`, so it works as a regular
+navigation link if JavaScript is unavailable:
+
+```php
+<a href="/posts/7/preview" data-ace-get data-ace-target="#post-preview">Preview</a>
+<section id="post-preview"></section>
+
+<form action="/comments" method="post" data-ace-post data-ace-target="#comments">
+    @csrf
+    <input name="body" required>
+    <button type="submit">Add comment</button>
+</form>
+<div id="comments"></div>
+```
+
+The route should return the HTML fragment intended for the target, not a full
+layout. Ace Live replaces the target's contents by default. Supported methods
+are `data-ace-get`, `data-ace-post`, `data-ace-put`, `data-ace-patch`, and
+`data-ace-delete`; buttons can put the URL in the attribute value, for example
+`data-ace-post="/posts/7/like"`. A form can use `@method('DELETE')` and
+`data-ace-delete` for a normal no-JavaScript POST fallback as well.
+
+### Loading states and polling
+
+Show a small loading message while requests for a target are in flight. Set the
+indicator's `data-ace-loading` value to the same target selector and start it
+hidden; Ace Live reveals it for the request and restores its original hidden
+state afterward, including when a request fails:
+
+```php
+<form action="/comments" method="post" data-ace-post data-ace-target="#comments">
+    @csrf
+    <input name="body" required>
+    <button type="submit">Add comment</button>
+</form>
+<span data-ace-loading="#comments" hidden aria-live="polite">Saving comment…</span>
+<div id="comments"></div>
+```
+
+For read-only content that should refresh periodically, add `data-ace-poll` to
+an element that also has a GET method and target. Durations use seconds (`5s`),
+milliseconds (`5000ms`), or a plain millisecond number; accepted intervals range
+from 1 second to 24 hours. Polling pauses while the tab is hidden, skips a tick
+if its trigger or target is already busy, and also starts for polling elements
+inserted later by a partial response. Polls use the same fragment request,
+authorization, and server-rendered response path as ordinary Ace Live GETs.
+
+```php
+<div data-ace-get="/dashboard/stats"
+     data-ace-target="#dashboard-stats"
+     data-ace-poll="5s"></div>
+<section id="dashboard-stats">
+    <?= $this->render('dashboard/partials/stats', ['stats' => $stats]) ?>
+</section>
+```
+
+Polling is GET-only; use normal explicit actions for mutations. Ace Live does
+not poll while JavaScript is unavailable.
+
+### Stateful PHP Live Components
+
+Ace Live can also hydrate a small PHP component for an explicitly registered
+POST endpoint. The component state is carried in a JSON-safe, integrity-signed
+form field; only methods listed in the component's `$actions` may be called.
+The state is visible to the browser, so keep secrets out of it and treat IDs
+from it as untrusted input in every action.
+
+Register the endpoint in `routes/web.php` and render the component in a view:
+
+```php
+// routes/web.php
+$router->liveComponent('/live/counter', \App\Live\Counter::class);
+
+// In a view
+<?= live_component(\App\Live\Counter::class, ['startingCount' => 0], 'counter-main') ?>
+```
+
+The component returns the HTML to swap into its generated form. The form
+includes the CSRF field and Ace Live target attributes; its buttons name the
+action they request:
+
+```php
+<?php
+
+namespace App\Live;
+
+use Ace\LiveComponent;
+
+final class Counter extends LiveComponent
+{
+    protected array $state = ['count' => 0];
+    protected array $actions = ['increment'];
+
+    protected function mount(array $props): void
+    {
+        $this->state['count'] = (int) ($props['startingCount'] ?? 0);
+    }
+
+    public function increment(): void
+    {
+        $this->state['count']++;
+    }
+
+    public function render(): string
+    {
+        return $this->view('live/counter', ['count' => $this->state['count']]);
+    }
+}
+```
+
+```php
+<!-- views/live/counter.php -->
+<span><?= e($count) ?></span>
+<button type="submit" name="_ace_live_action" value="increment">+1</button>
+```
+
+Ace constructs the component through the container, so constructor and action
+dependencies can use the existing dependency-injection services. Actions should
+still do their own authorization, validation, and explicit model/database work;
+Ace does not infer a database operation from a button. If JavaScript is absent,
+the generated form submits as a normal POST and redirects back to its same-origin
+referrer. When you pass the component a stable third-argument ID, Ace also
+restores its updated JSON-safe state for that redirected render; automatically
+generated IDs are request-local and do not persist ephemeral state across a
+full-page navigation. Database-backed changes can be shown by the page's normal
+render either way.
+Ordinary links and forms elsewhere remain untouched: the browser script only
+intercepts elements carrying Ace Live method attributes such as
+`data-ace-get` or `data-ace-post`.
+
+The framework skeleton includes a runnable counter demo on the home page and a
+fuller `/live-demo` page. It exercises signed state hydration and allowlisted
+increment, decrement, and reset actions, and the same component works through a
+normal POST redirect when JavaScript is unavailable. The example uses a stable
+component ID so the redirect fallback can restore its state. `@aceLive` is
+included only on those two pages, and component classes are not resolved while
+routes are registered; they are created only when the component is rendered or
+its endpoint receives a request. Ordinary application routes therefore do not
+pay component-instantiation or component-template costs.
+
+### Navigation links, page titles, and browser history
+
+Ordinary `data-ace-get` links remain fragment actions: they do not change the
+address bar or create history entries. For a link that represents moving to a
+different page, add `data-ace-navigate` as well as a stable target. Ace Live
+updates the URL only after a successful HTML response, sets the page title,
+scrolls to the top, and moves focus to the target heading (or the target itself).
+Back and Forward re-fetch the saved fragment and restore that entry's title and
+scroll position. The target should remain present across page swaps.
+
+```php
+<main id="page-content">
+    <!-- current page content -->
+</main>
+
+<a href="/posts/7" data-ace-navigate data-ace-target="#page-content">View post</a>
+```
+
+Set `X-Ace-Title` on the response to provide a page-specific title; otherwise
+Ace Live uses the link's optional `data-ace-title`, then keeps the current
+title:
+
+```php
+app()->response->setHeader('X-Ace-Title', $post->title);
+return $this->render('posts/partials/show', ['post' => $post]);
+```
+
+Navigation is GET-only and same-origin. A link without a target, a modified
+click, a new-tab link, or a same-page hash link keeps normal browser navigation.
+If the fetch fails or returns a non-HTML response, Ace Live falls back to a full
+page load. POST/PUT/PATCH/DELETE actions never create navigation history.
+
+### Database-backed like counter
+
+Add an integer `likes` column to the `posts` model schema/migration, initialize
+it to `0`, and register an ordinary POST route:
+
+```php
+$router->post('/posts/{post}/likes', [PostController::class, 'like']);
+```
+
+The controller can atomically update the model and return a small view for an
+Ace Live request, while returning the full page for a regular request:
+
+```php
+use Ace\Controller;
+use Ace\Request;
+use App\Models\Post;
+
+class PostController extends Controller
+{
+    public function like(Request $request, string $postId): string
+    {
+        Post::query()->where('id', $postId)->increment('likes');
+        $post = Post::findOrFail($postId);
+
+        if ($request->isFragmentRequest()) {
+            return $this->render('posts/partials/like-count', [
+                'likes' => $post->likes,
+            ]);
+        }
+
+        return $this->render('posts/show', ['post' => $post]);
+    }
+}
+```
+
+The partial can render the updated value:
+
+```php
+<!-- views/posts/partials/like-count.php -->
+<?= e($likes) ?>
+```
+
+Then a view can update that count without reloading:
+
+```php
+<button type="button"
+        data-ace-post="/posts/<?= e($post->id) ?>/likes"
+        data-ace-target="#like-count">Like</button>
+<span id="like-count"><?= e($post->likes) ?></span>
+```
+
+`@aceLive` sends `X-Ace-Request: fragment`, and the framework exposes it as
+`$request->isFragmentRequest()`. Mutation forms use same-origin credentials,
+send the CSRF token from the meta tag or `csrf_token` form field in
+`X-CSRF-Token`, and use Ace's `X-HTTP-Method-Override` for PUT/PATCH/DELETE so
+PHP form parsing and the framework's method spoofing stay compatible.
+
+### Swap modes, confirmations, and events
+
+The default `data-ace-swap="inner"` replaces target contents. Other modes are
+`outer`, `beforeend`, `afterbegin`, `beforebegin`, `afterend`, `text`, and
+`none`. The `text` mode writes plain text instead of HTML. Add
+`data-ace-confirm="Delete this item?"` to ask before sending a request.
+
+Ace Live emits bubbling `ace:before`, `ace:success`, `ace:error`, and
+`ace:after` events on the triggering element. Application code can listen for
+these to show toasts, handle JSON APIs, or customize errors. A JSON success
+event includes its parsed payload as `event.detail.data`; by default JSON is
+not inserted into an HTML target. Requests are restricted to the current
+origin, and failed responses do not replace the target.
+
+```javascript
+document.addEventListener('ace:error', (event) => {
+    console.error('Ace Live request failed', event.detail.response?.status);
+});
+```

@@ -223,6 +223,14 @@ class Request
     }
 
     /**
+     * Determine whether Ace Live requested an HTML fragment rather than a full page.
+     */
+    public function isFragmentRequest(): bool
+    {
+        return strtolower(trim($this->header('X-Ace-Request', '') ?? '')) === 'fragment';
+    }
+
+    /**
      * Determine if this is an API request (/api or /api/*).
      */
     public function isApi(): bool

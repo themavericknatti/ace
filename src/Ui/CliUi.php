@@ -202,6 +202,7 @@ class CliUi
                 ['make:migration / make:seeder', 'Generate Migration / Seeder files'],
                 ['make:layout / make:template', 'Generate layout / visual template'],
                 ['ui:install [ace|bootstrap|tailwind] [--force]', 'Install the ready-made view component kit'],
+                ['live:install [--force]', 'Install the lightweight Ace Live request script'],
             ],
             'Queue, Scheduler & API' => [
                 ['queue:work', 'Process pending jobs (--queue --sleep --tries)'],

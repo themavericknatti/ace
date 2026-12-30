@@ -15,6 +15,7 @@ class Router
     protected array $routeConstraints = [];
     protected array $routeBindings = [];
     protected array $routeOpenApiMetadata = [];
+    protected array $liveComponentPaths = [];
     protected array $compiledRoutes = [];
     protected array $dynamicIndex = [];
     protected ?array $autoNamedRoutes = null;
@@ -70,6 +71,34 @@ class Router
         $mw = $this->getGroupMiddlewares();
         if (!empty($mw)) $this->routeMiddlewares["post:$path"] = $mw;
         return new Route($this, 'post', $path, $callback);
+    }
+
+    /**
+     * Register a POST endpoint for an opt-in server-rendered Live Component.
+     */
+    public function liveComponent(string $path, string $componentClass): Route
+    {
+        if (str_contains($path, '{')) {
+            throw new \InvalidArgumentException('Live component endpoints must use a static route path.');
+        }
+        if (isset($this->liveComponentPaths[$componentClass])) {
+            throw new \InvalidArgumentException("Live component [{$componentClass}] already has a registered endpoint.");
+        }
+
+        $route = $this->post($path, static function () use ($componentClass): ?string {
+            return LiveComponentRenderer::dispatch($componentClass, Application::$app->request);
+        });
+        $this->liveComponentPaths[$componentClass] = $route->path;
+
+        return $route;
+    }
+
+    /**
+     * Get the registered action endpoint for a live component class.
+     */
+    public function liveComponentPath(string $componentClass): ?string
+    {
+        return $this->liveComponentPaths[$componentClass] ?? null;
     }
 
     /**

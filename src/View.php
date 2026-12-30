@@ -1027,6 +1027,12 @@ HTML;
         };
     }
 
+    public static function renderAceLive(): string
+    {
+        $src = asset('js/ace-live.js');
+        return '<script src="' . htmlspecialchars($src, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '" defer></script>';
+    }
+
     public static function renderTailwind(): string
     {
         if (class_exists(Paginator::class)) {
@@ -1837,6 +1843,8 @@ HTML;
                 return '<?php echo trans(' . $args . '); ?>';
             case 'css':
                 return '<?php echo \\Ace\\View::renderCssFramework(' . $args . '); ?>';
+            case 'aceLive':
+                return '<?php echo \\Ace\\View::renderAceLive(); ?>';
             case 'paginate':
                 return '<?php echo paginate_links(' . $args . '); ?>';
             case 'url':
@@ -1944,6 +1952,8 @@ HTML;
                 return '<?php echo \\Ace\\View::renderBootstrap(); ?>';
             case 'css':
                 return '<?php echo \\Ace\\View::renderCssFramework(); ?>';
+            case 'aceLive':
+                return '<?php echo \\Ace\\View::renderAceLive(); ?>';
 
             case 'vite':
                 return '<?php echo \\Ace\\View::renderVite(); ?>';
@@ -1985,6 +1995,7 @@ HTML;
     {
         static $candidates = [
             'endproduction', 'activeTemplate', 'bootstrapCss', 'bootstrapJs', 'endprepend',
+            'aceLive',
             'endtemplate', 'endsession', 'endforelse', 'endcomponent', 'endcannot', 'endcanany',
             'endempty', 'endpush', 'endslot', 'endunless', 'endwhile', 'endswitch', 'endsection',
             'endguest', 'endisset', 'enderror', 'endonce', 'endcan', 'endif', 'endauth', 'endfor',

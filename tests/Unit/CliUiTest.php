@@ -40,6 +40,7 @@ class CliUiTest extends TestCase
         $this->assertStringContainsString('compile:watch', $help);
         $this->assertStringContainsString('ui:install', $help);
         $this->assertStringContainsString('ui:install [ace|bootstrap|tailwind] [--force]', $help);
+        $this->assertStringContainsString('live:install [--force]', $help);
     }
 
     public function testSuggestFindsClosestCommand(): void

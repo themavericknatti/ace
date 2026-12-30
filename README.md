@@ -17,6 +17,7 @@
 - 🗄️ **ActiveRecord ORM with Soft Deletes & Nested Transactions**: Fluent queries, `withTrashed()`, `onlyTrashed()`, and savepoint-aware transactions.
 - 🛡️ **Defensive Security & Validation**: Strict request validation via `FormRequest`, XSS sanitization, CSRF protection, and API key management.
 - 🔐 **Policies & Gate Authorization**: Auto-discovered model policies (`app/Policies`), `Gate::allows/authorize`, `@can` view directives, route middleware, and controller/FormRequest helpers.
+- ⚡ **Ace Live Interactions**: Lightweight, opt-in `data-ace-*` requests that swap server-rendered HTML into a target without a page reload, with GET/POST/PUT/PATCH/DELETE, CSRF support, lifecycle events, and optional navigation history.
 - 🧱 **Model-Driven Cross-Platform Schema**: Fluent `Blueprint` definitions compiling to MySQL/SQLite/PostgreSQL, live schema diff/check, safe sync, derived casts/validation, and `schema:check`/`schema:sync`/`schema:sql` CLI commands.
 - 🎨 **Multi-Template Presentation Layer**: Ace’s compiled view engine includes `@extends`/`@section`, components + `@props` + slots, a ready-made Tailwind/Bootstrap/Ace UI component kit, `@push`/`@stack`/`@once`, `$loop` metadata, `@class`/`@style`/`@json`, `@vite` (+ `@viteReactRefresh`), app-registered compiler directives, content-aware atomic cache, `view:lint`, and a VS Code highlighting/snippets extension.
 - 🌍 **Localization**: File-based translations (`lang/{locale}/*.php`, `lang/{locale}.json`) with fallback locale, `:placeholder` replacement, `trans()`/`lang()` helpers, and `@lang`.
@@ -65,7 +66,7 @@ Ace Core organizes framework responsibilities into decoupled, reusable modules u
 | **Storage & Disks** | `Ace\Storage`, `Ace\Storage\LocalStorageDriver` | Driver-based filesystem abstraction with public/local disks and URLs. |
 | **Database & ORM** | `Ace\Database`, `Ace\Model`, `Ace\QueryBuilder`, `Ace\Relations\*`, `Ace\Schema` | PDO abstraction, Soft Deletes, savepoint transactions, relationships, and cross-platform schema blueprints/checks. |
 | **Validation** | `Ace\Validator`, `Ace\FormRequest` | Strict input validation rules, custom error messages, and payload sanitization. |
-| **Presentation** | `Ace\View`, `Ace\ViewData`, `Ace\ViewLoop`, `Ace\HtmlString`, `Ace\ViewLinter`, `Ace\TemplateManager`, `Ace\Ui\*` | Template compilation, layouts/components/stacks, `$loop`, safe escaping, linter, multi-template layer, interactive debug/error UI, dev Speed Tracker, and Compiler Overlay. |
+| **Presentation** | `Ace\View`, `Ace\ViewData`, `Ace\ViewLoop`, `Ace\HtmlString`, `Ace\ViewLinter`, `Ace\TemplateManager`, `Ace\Ui\*` | Template compilation, layouts/components/stacks, `$loop`, safe escaping, Ace Live partial requests, interactive debug/error UI, dev Speed Tracker, and Compiler Overlay. |
 | **Compiler** | `Ace\FrameworkCompiler` | Incremental static analysis for PHP syntax, PSR-4, routes, views, models, variables, and security (`php ace compile` / `compile:watch`). |
 | **Queue & Worker** | `Ace\Queue`, `Ace\QueueWorker`, `Ace\Job` | Asynchronous task queues, worker daemon processing, and failure handling. |
 | **Payments** | `Ace\Payment`, `Ace\Payments\*` | Unified payment driver abstraction for multiple gateways. |
@@ -347,7 +348,59 @@ $response->assertStatus(201)
     ->assertJsonPath('data.title', 'A Framework Guide');
 ```
 
-In development HTML pages, Spark Page Insights shows route and middleware timings, template-render time, cache hits/misses, redacted slow SQL, and browser errors/API response statuses. Recent route timings are kept locally in the browser, and a fingerprint-only development endpoint can reload changed project files. Persistent PDO connections are respected when explicitly configured; query timing is unavailable for those handles. See [GUIDE.md](GUIDE.md) for privacy details, switches, custom resolvers, test-client methods/assertions, and pagination configuration.
+In development HTML pages, Spark Page Insights shows route and middleware timings, template-render and compiler time, cache hits/misses, redacted slow SQL, and browser errors/API response statuses. Ace Live fragment actions skip compiler refresh work, unchanged compiler reports are reused, and the reload probe checks lightweight file metadata rather than reading every file on each poll. Persistent PDO connections are respected when explicitly configured; query timing is unavailable for those handles. See [GUIDE.md](GUIDE.md) for privacy details, switches, custom resolvers, test-client methods/assertions, and pagination configuration.
+
+---
+
+### Ace Live: lightweight partial-page requests
+
+Install the small browser script only when a project wants it:
+
+```bash
+php ace live:install
+```
+
+Include it in a layout with `@aceLive`. Put the CSRF meta tag in the document
+`<head>`. A link can fetch a route and replace a specific container; forms and
+buttons can do the same for mutations:
+
+```html
+<a href="/posts/7/preview" data-ace-get data-ace-target="#post-preview">Preview</a>
+<section id="post-preview"></section>
+
+<button type="button" data-ace-post="/posts/7/like" data-ace-target="#like-count">Like</button>
+<span id="like-count">0</span>
+```
+
+Return a small HTML fragment from the route; Ace Live swaps that fragment into
+the target. It also supports `data-ace-put`, `data-ace-patch`, and
+`data-ace-delete`, `data-ace-confirm`, and swap modes such as `outer`,
+`beforeend`, and `text`. It sends same-origin requests, carries CSRF tokens, and
+marks them with `X-Ace-Request: fragment` so a controller can return a partial
+view via `$request->isFragmentRequest()`. Successful JSON API responses are
+available as parsed `event.detail.data` and are never inserted as HTML by
+default. Without the script, ordinary links and forms retain their normal
+browser behavior. Add `data-ace-navigate` to a GET link with a stable
+`data-ace-target` to opt into URL/title updates, Back/Forward fragment loading,
+and scroll restoration; provide the title with the `X-Ace-Title` response
+header. Add `data-ace-loading="#target"` to a hidden indicator to show it while
+that target is loading, or use `data-ace-poll="5s"` with a GET target for
+visibility-aware periodic refreshes. Ordinary GET fragments and mutation
+requests do not create history entries. See [GUIDE.md](GUIDE.md) for loading
+states, polling, navigation, a database-backed counter, and form/delete usage.
+
+For stateful PHP interactions, register a component endpoint with
+`$router->liveComponent('/live/counter', Counter::class)` and render it with
+`live_component(Counter::class, $props, 'counter-main')`. Components extend
+`Ace\LiveComponent`, declare JSON-safe `$state` and an explicit `$actions`
+allow-list, and can use container-injected services or models in their action
+methods. Component forms carry signed state and CSRF data; normal links and
+forms remain ordinary PHP/browser requests unless they use an Ace Live method
+attribute. See [GUIDE.md](GUIDE.md) for a complete example and security notes.
+This skeleton demonstrates the component on the home page and at `/live-demo`;
+the browser script is included only by those two pages. Route registration
+defers component loading until a component is rendered or called, so unrelated
+routes do not instantiate it or load its component template.
 
 ---
 

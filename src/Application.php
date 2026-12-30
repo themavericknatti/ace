@@ -501,11 +501,15 @@ class Application
                     $env = (string) ($this->config['env'] ?? $_ENV['APP_ENV'] ?? 'production');
                     $isDevEnv = !$this->isApiRequest && in_array(strtolower($env), ['local', 'development', 'dev'], true);
                     $compileReport = null;
-                    if ($isDevEnv) {
+                    $hasHtmlDocument = stripos($output, '</body>') !== false || stripos($output, '<html') !== false;
+                    if ($isDevEnv && !$this->request->isFragmentRequest() && $hasHtmlDocument) {
+                        $compilerStartedAt = hrtime(true);
                         try {
                             $compileReport = (new FrameworkCompiler(self::$ROOT_DIR))->compile();
                         } catch (\Throwable) {
                             $compileReport = FrameworkCompiler::loadReport(self::$ROOT_DIR);
+                        } finally {
+                            $this->requestTimings['Compiler'] = round((hrtime(true) - $compilerStartedAt) / 1_000_000, 2);
                         }
                     }
                     $trackerEnabled = filter_var($this->config['speed_tracker'] ?? ($_ENV['SPEED_TRACKER_ENABLED'] ?? 'true'), FILTER_VALIDATE_BOOLEAN);
@@ -611,7 +615,7 @@ class Application
                     continue;
                 }
                 $relative = str_replace('\\', '/', substr($file->getPathname(), strlen($root) + 1));
-                $files[$relative] = hash_file('sha256', $file->getPathname()) ?: '';
+                $files[$relative] = $file->getMTime() . ':' . $file->getSize();
             }
         }
 

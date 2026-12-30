@@ -314,6 +314,23 @@ if (!function_exists('url')) {
     }
 }
 
+if (!function_exists('live_component')) {
+    /**
+     * Render a registered Ace Live Component inside an opt-in fragment form.
+     *
+     * @param array<string, mixed> $props
+     */
+    function live_component(string $componentClass, array $props = [], ?string $id = null): \Ace\HtmlString
+    {
+        $endpoint = Application::$app->router->liveComponentPath($componentClass);
+        if ($endpoint === null) {
+            throw new \InvalidArgumentException("Live component [{$componentClass}] has no registered endpoint.");
+        }
+
+        return \Ace\LiveComponentRenderer::render($componentClass, $endpoint, $props, $id);
+    }
+}
+
 if (!function_exists('route')) {
     /**
      * Generate relative URL path for route linking.

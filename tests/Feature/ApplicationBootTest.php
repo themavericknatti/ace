@@ -8,6 +8,7 @@ use Ace\ApiException;
 use Ace\ProblemDetails;
 use Ace\RequestContext;
 use Ace\Cache;
+use Ace\FrameworkCompiler;
 
 class ApplicationBootTest extends TestCase
 {
@@ -158,6 +159,87 @@ class ApplicationBootTest extends TestCase
         $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', (string) ($payload['fingerprint'] ?? ''));
         $this->assertArrayNotHasKey('files', $payload);
         $this->assertArrayNotHasKey('source', $payload);
+    }
+
+    public function test_development_fingerprint_changes_when_watched_file_metadata_changes(): void
+    {
+        $root = sys_get_temp_dir() . '/ace_live_fingerprint_' . bin2hex(random_bytes(4));
+        mkdir($root . '/app', 0755, true);
+        $file = $root . '/app/Watched.php';
+        file_put_contents($file, "<?php\nclass Watched {}\n");
+        $previousApp = Application::$app;
+        $previousRoot = Application::$ROOT_DIR;
+
+        try {
+            $app = new Application($root, ['env' => 'development'], true);
+            $fingerprintMethod = new \ReflectionMethod(Application::class, 'developmentFingerprint');
+            $before = $fingerprintMethod->invoke($app);
+
+            file_put_contents($file, "<?php\nclass Watched { public function changed(): bool { return true; } }\n");
+            clearstatcache(true, $file);
+            $after = $fingerprintMethod->invoke($app);
+
+            $this->assertNotSame($before, $after);
+        } finally {
+            Application::$app = $previousApp;
+            Application::$ROOT_DIR = $previousRoot;
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($iterator as $item) {
+                $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+            }
+            @rmdir($root);
+        }
+    }
+
+    public function test_development_compiler_does_not_scan_for_live_fragment_responses(): void
+    {
+        $root = sys_get_temp_dir() . '/ace_fragment_compiler_' . bin2hex(random_bytes(4));
+        mkdir($root . '/app', 0755, true);
+        $previousApp = Application::$app;
+        $previousRoot = Application::$ROOT_DIR;
+
+        try {
+            $compiler = new FrameworkCompiler($root);
+            $compiler->compile(fresh: true, writeReport: true);
+            $reportFile = $compiler->reportPath();
+            $oldTimestamp = time() - 120;
+            touch($reportFile, $oldTimestamp);
+            clearstatcache(true, $reportFile);
+
+            file_put_contents($root . '/app/FragmentProbe.php', "<?php\nnamespace App;\nclass FragmentProbe {}\n");
+            $app = new Application($root, [
+                'env' => 'development',
+                'speed_tracker' => false,
+                'security' => [
+                    'maintenance' => ['check_enabled' => false],
+                    'firewall' => ['enabled' => false],
+                    'security_headers' => ['enabled' => false],
+                    'rate_limit' => ['enabled' => false],
+                    'csrf' => ['enabled' => false],
+                ],
+            ], true);
+            $app->router->post('/fragment', static fn(): string => '<span>updated</span>');
+
+            $response = $app->test()->post('/fragment', [], ['X-Ace-Request' => 'fragment']);
+
+            $response->assertStatus(200);
+            $this->assertSame('<span>updated</span>', $response->body());
+            $this->assertSame($oldTimestamp, filemtime($reportFile));
+        } finally {
+            Application::$app = $previousApp;
+            Application::$ROOT_DIR = $previousRoot;
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($iterator as $item) {
+                $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+            }
+            @rmdir($root);
+        }
     }
 
     public function test_env_helper_function(): void
