@@ -13,6 +13,7 @@ class Router
     protected array $namedRoutes = [];
     protected array $routeMiddlewares = [];
     protected array $routeConstraints = [];
+    protected array $routeBindings = [];
     protected array $routeOpenApiMetadata = [];
     protected array $compiledRoutes = [];
     protected array $dynamicIndex = [];
@@ -21,6 +22,8 @@ class Router
     protected array $currentParams = [];
     protected array $publicRoutes = [];
     protected array $callableReflectionCache = [];
+    protected array $flightRecord = [];
+    protected int $resolveStartedAt = 0;
     public Request $request;
     public Response $response;
 
@@ -260,6 +263,28 @@ class Router
         $key = strtolower($method) . ':' . $path;
         $this->routeConstraints[$key][$param] = $constraint;
         unset($this->compiledRoutes[$key]);
+    }
+
+    /**
+     * Register explicit model or callback binding for a route parameter.
+     */
+    public function addRouteBinding(string $method, string $path, string $param, mixed $resolver, ?string $field = null): void
+    {
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $param)
+            || !preg_match('/\{' . preg_quote($param, '/') . '(?:\?|:|\})/', $path)) {
+            throw new \InvalidArgumentException("Route parameter '{$param}' is not present in '{$path}'.");
+        }
+
+        if (is_string($resolver) && is_subclass_of($resolver, Model::class)) {
+            if ($field !== null && !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $field)) {
+                throw new \InvalidArgumentException('A model binding field must be a valid column name.');
+            }
+        } elseif (!is_callable($resolver)) {
+            throw new \InvalidArgumentException('A route binding resolver must be a Model class or callable.');
+        }
+
+        $key = strtolower($method) . ':' . $path;
+        $this->routeBindings[$key][$param] = ['resolver' => $resolver, 'field' => $field];
     }
 
     /**
@@ -535,6 +560,8 @@ class Router
      */
     public function resolve(): mixed
     {
+        $this->resolveStartedAt = hrtime(true);
+        $this->flightRecord = ['matched' => false, 'middleware' => [], 'timings' => []];
         $path = $this->request->getPath();
         $method = $this->request->method();
 
@@ -584,22 +611,104 @@ class Router
         }
 
         if (array_key_exists($path, $this->routes[$method])) {
-            $this->currentRoute = ['method' => $method, 'path' => $path];
-            $this->currentParams = [];
-            $this->executeRouteMiddlewares($method, $path);
-            return [true, $this->executeCallback($this->routes[$method][$path])];
+            return [true, $this->dispatchMatchedRoute($method, $path, $this->routes[$method][$path], [])];
         }
 
         $match = $this->matchDynamicRoute($method, $path);
         if ($match !== null) {
             [$route, $params] = $match;
-            $this->currentRoute = ['method' => $method, 'path' => $route];
-            $this->currentParams = $params;
-            $this->executeRouteMiddlewares($method, $route);
-            return [true, $this->executeCallback($this->routes[$method][$route], $params)];
+            return [true, $this->dispatchMatchedRoute($method, $route, $this->routes[$method][$route], $params)];
         }
 
         return [false, null];
+    }
+
+    protected function dispatchMatchedRoute(string $method, string $path, mixed $callback, array $params): mixed
+    {
+        $this->currentRoute = ['method' => $method, 'path' => $path];
+        $middleware = $this->routeMiddlewares[strtolower($method) . ':' . $path] ?? [];
+        $this->flightRecord = [
+            'matched' => true,
+            'method' => strtoupper($method),
+            'route' => $path,
+            'name' => $this->autoRouteNameForPath($path),
+            'parameters' => array_keys($params),
+            'middleware' => $this->describeRouteMiddlewares($middleware),
+            'timings' => [
+                'resolution_ms' => $this->elapsedMilliseconds($this->resolveStartedAt),
+            ],
+        ];
+
+        $bindingStartedAt = hrtime(true);
+        $params = $this->resolveRouteBindings($method, $path, $params);
+        $this->currentParams = $params;
+        $this->flightRecord['timings']['binding_ms'] = $this->elapsedMilliseconds($bindingStartedAt);
+
+        $middlewareStartedAt = hrtime(true);
+        try {
+            $this->executeRouteMiddlewares($method, $path);
+        } finally {
+            $this->flightRecord['timings']['middleware_ms'] = $this->elapsedMilliseconds($middlewareStartedAt);
+        }
+
+        $handlerStartedAt = hrtime(true);
+        try {
+            return $this->executeCallback($callback, $params);
+        } finally {
+            $this->flightRecord['timings']['handler_ms'] = $this->elapsedMilliseconds($handlerStartedAt);
+            $this->flightRecord['timings']['total_ms'] = $this->elapsedMilliseconds($this->resolveStartedAt);
+        }
+    }
+
+    /**
+     * Get safe request-flight details without exposing parameter values or request input.
+     *
+     * @return array{matched: bool, method?: string, route?: string, name?: ?string, parameters?: string[], middleware: string[], timings: array<string, float>}
+     */
+    public function flightRecorder(): array
+    {
+        return $this->flightRecord;
+    }
+
+    protected function resolveRouteBindings(string $method, string $path, array $params): array
+    {
+        $bindings = $this->routeBindings[strtolower($method) . ':' . $path] ?? [];
+        foreach ($bindings as $name => $binding) {
+            if (!array_key_exists($name, $params) || $params[$name] === null) {
+                continue;
+            }
+
+            $resolver = $binding['resolver'];
+            $value = $params[$name];
+            if (is_string($resolver) && is_subclass_of($resolver, Model::class)) {
+                if ($binding['field'] === null) {
+                    $params[$name] = $resolver::query()->findOrFail($value);
+                    continue;
+                }
+
+                $model = $resolver::query()->where($binding['field'], $value)->first();
+                if ($model === null) {
+                    throw new \Ace\Exceptions\ModelNotFoundException($resolver, $value);
+                }
+                $params[$name] = $model;
+                continue;
+            }
+
+            $callable = \Closure::fromCallable($resolver);
+            $reflection = new ReflectionFunction($callable);
+            $arguments = [$value, $this->request];
+            $params[$name] = $callable(...array_slice($arguments, 0, $reflection->getNumberOfParameters()));
+            if ($params[$name] === null) {
+                throw new \Exception('Page not found', 404);
+            }
+        }
+
+        return $params;
+    }
+
+    protected function elapsedMilliseconds(int $startedAt): float
+    {
+        return round(max(0, hrtime(true) - $startedAt) / 1_000_000, 2);
     }
 
     protected function routeMatchesAny(string $method, string $path): bool
@@ -909,6 +1018,11 @@ class Router
             if (array_key_exists($name, $params)) {
                 $value = $params[$name];
 
+                if ($typeName !== null && !$type->isBuiltin() && is_object($value) && $value instanceof $typeName) {
+                    $arguments[] = $value;
+                    continue;
+                }
+
                 // Implicit route model binding: {user} + User $user => User::findOrFail($id)
                 if ($typeName !== null && !$type->isBuiltin() && class_exists($typeName)
                     && is_subclass_of($typeName, Model::class) && $value !== null) {
@@ -1035,9 +1149,7 @@ class Router
         }
 
         if ($result instanceof JsonSerializable || is_array($result)) {
-            if (!headers_sent()) {
-                header('Content-Type: application/json; charset=utf-8');
-            }
+            $this->response->setHeader('Content-Type', 'application/json; charset=utf-8');
             return json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         }
 

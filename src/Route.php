@@ -59,6 +59,17 @@ class Route
     }
 
     /**
+     * Bind a route parameter to a model class or custom resolver.
+     *
+     * Model bindings default to the model primary key; pass a field to use another column.
+     */
+    public function bind(string $parameter, mixed $resolver, ?string $field = null): self
+    {
+        $this->router->addRouteBinding($this->method, $this->path, $parameter, $resolver, $field);
+        return $this;
+    }
+
+    /**
      * Mark this route as public (skips ApiKeyMiddleware when applied to an API group).
      */
     public function public(): self

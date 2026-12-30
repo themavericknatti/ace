@@ -4,14 +4,40 @@ namespace Ace;
 
 class Response
 {
+    protected int $statusCode = 200;
+    /** @var array<string, string> */
+    protected array $headers = [];
     /**
      * Set HTTP response status code
      */
     public function setStatusCode(int $code): void
     {
+        $this->statusCode = $code;
         if (!headers_sent()) {
             http_response_code($code);
         }
+    }
+
+    public function getStatusCode(): int
+    {
+        return $this->statusCode;
+    }
+
+    /** @return array<string, string> */
+    public function getHeaders(): array
+    {
+        return $this->headers;
+    }
+
+    public function getHeader(string $name): ?string
+    {
+        foreach ($this->headers as $headerName => $value) {
+            if (strcasecmp($headerName, $name) === 0) {
+                return $value;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -28,6 +54,13 @@ class Response
      */
     public function setHeader(string $name, string $value): void
     {
+        foreach (array_keys($this->headers) as $existingName) {
+            if (strcasecmp($existingName, $name) === 0) {
+                unset($this->headers[$existingName]);
+            }
+        }
+        $this->headers[$name] = $value;
+
         if (!headers_sent()) {
             header("$name: $value");
         }
@@ -100,9 +133,7 @@ class Response
     public function json(mixed $data, int $statusCode = 200, int $options = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES): void
     {
         $this->setStatusCode($statusCode);
-        if (!headers_sent()) {
-            header('Content-Type: application/json; charset=utf-8');
-        }
+        $this->setHeader('Content-Type', 'application/json; charset=utf-8');
 
         $encoded = json_encode($data, $options);
         if ($encoded === false) {

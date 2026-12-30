@@ -44,6 +44,7 @@
 31. [Runtime, Boot & Cache Optimizations](#31-runtime-boot--cache-optimizations)
 32. [Framework Compiler & Dev Speed Tracker](#32-framework-compiler--dev-speed-tracker)
 33. [Built-In Utility Helpers](#33-built-in-utility-helpers)
+34. [HTTP Tests, Route Binding & API Pagination](#34-http-tests-route-binding--api-pagination)
 
 ---
 
@@ -3226,7 +3227,7 @@ php ace compile:watch --interval=1
 Both tools run **only in `local` / `development` / `dev` mode**, are skipped on API/CLI requests, and render inside isolated **Shadow DOM** roots (`:host { all: initial; }`) so they never affect your app's CSS or templates:
 
 - **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. Development HTML requests incrementally refresh the report against current source contents, so fixed or removed diagnostics disappear on the next page load without `php ace compile --fresh`; incomplete reports ask you to reload the page. When the Speed Tracker is active, the overlay starts hidden and opens when you click the error/warning count badge or **Open full compiler report** in Spark's insights. Press `ESC` or click **Dismiss** to close.
-- **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh` badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting).
+- **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh` badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting). Page Insights also shows the matched route template, middleware stack, and route-resolution, binding, middleware, and handler timings; parameter names are shown without their values.
   - **Drag** the card to snap it to any corner (persisted in `localStorage`).
   - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with request/runtime details, compiler diagnostic messages, source locations, suggested fixes, Copy Req ID, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**. Use **Open full compiler report** for code excerpts and editor links.
   - Moods: `happy` (`< 100 ms`), `neutral` (`100–300 ms`), `curious` (`300–700 ms`), `error` (`>= 700 ms` or compile errors), `warning` (compile warnings, prioritized over latency), `sleep` (idle), and `celebrate`.
@@ -3395,3 +3396,93 @@ Crypto::hmacVerify('payload', $sig, $key); // true
 $otp = Crypto::otp(6);                    // e.g. '482910'
 $apiToken = Crypto::token(32);            // URL-safe random token
 ```
+
+---
+
+## 34. HTTP Tests, Route Binding & API Pagination
+
+Ace includes a few opt-in conveniences that make APIs easier to build and test
+without hiding the normal request pipeline.
+
+### 1. Explicit Route Model Binding
+
+Typed model parameters already support implicit primary-key lookup. For a route
+that uses a slug, UUID, or another lookup key, register an explicit binding:
+
+```php
+use App\Models\Book;
+
+$router->get('/api/books/{book}', fn(Book $book) => $book->toArray())
+    ->bind('book', Book::class, 'slug');
+```
+
+The model class is queried by its primary key when the field is omitted. A
+missing model follows Ace's normal not-found handling, including a JSON error
+response for API/JSON requests. A custom resolver can also return a transformed
+value or a domain object; it receives the raw route value and the current
+`Request`, and returning `null` produces a `404`:
+
+```php
+$router->get('/api/categories/{category}', fn(string $category) => ['category' => $category])
+    ->bind('category', fn(string $slug) => strtolower($slug));
+```
+
+### 2. Consistent API Pagination
+
+API pagination has built-in defaults and can be customized in the optional
+project-owned `config/api.php`. With no explicit page size, `paginate()` reads
+the configured `per_page` and `page` query parameters, uses the default when
+`per_page` is absent/invalid, and clamps requests to the configured maximum:
+
+```php
+// config/api.php
+return [
+    'pagination' => [
+        'default_per_page' => 20,
+        'max_per_page' => 100,
+        'page_parameter' => 'page',
+        'per_page_parameter' => 'per_page',
+    ],
+];
+```
+
+```php
+$books = Book::query()->paginate();       // Reads ?page=2&per_page=30
+$books = Book::query()->paginate(25);     // Explicit page size, still reads the page number
+```
+
+The existing top-level `pagination.max_per_page` setting remains supported for
+backward compatibility; a value in `api.pagination` takes precedence.
+
+### 3. In-Process HTTP Test Client
+
+`$app->test()` sends a request through `Application::run()`, including the
+application and route middleware, without opening a network socket. It restores
+the PHP request superglobals after each call and returns an inspectable response:
+
+```php
+$response = $app->test()->postJson('/api/books?source=test', [
+    'title' => 'A Framework Guide',
+]);
+
+$response->assertStatus(201)
+    ->assertHeader('Content-Type', 'application/json; charset=utf-8')
+    ->assertJsonPath('data.title', 'A Framework Guide');
+
+$body = $response->json();
+```
+
+The client supports `get()`, `head()`, `options()`, `post()`, `put()`,
+`patch()`, and `delete()`, plus JSON variants (`getJson()`, `postJson()`,
+`putJson()`, `patchJson()`, `deleteJson()`, and the `headJson()`/
+`optionsJson()` helpers). Responses expose `status()`, `statusCode()`,
+`headers()`, `header()`, `body()`, `content()`, and fluent assertions for
+status, headers, JSON paths/subsets, and visible text.
+
+### 4. Spark Request Flight Details
+
+On development HTML pages, Spark's Page Insights adds the matched route
+template, middleware names, and phase timings for matching, binding,
+middleware, handler execution, and the full route. It intentionally reports
+parameter names rather than values and does not display request bodies or
+headers; API responses and production pages do not receive the browser widget.

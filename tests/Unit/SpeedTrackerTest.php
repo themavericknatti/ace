@@ -70,6 +70,32 @@ class SpeedTrackerTest extends TestCase
         $this->assertStringContainsString('abcdef123456', $output);
     }
 
+    public function testRenderIncludesSafeRouteFlightTimingsAndMiddleware(): void
+    {
+        $output = SpeedTracker::render(45.0, 'GET', '/books/secret-slug', null, [
+            'route' => 'GET /books/{book}',
+            'route_flight' => [
+                'matched' => true,
+                'method' => 'GET',
+                'route' => '/books/{book}',
+                'parameters' => ['book'],
+                'middleware' => ['AuthMiddleware'],
+                'timings' => [
+                    'resolution_ms' => 0.1,
+                    'binding_ms' => 0.2,
+                    'middleware_ms' => 0.3,
+                    'handler_ms' => 0.4,
+                    'total_ms' => 1.0,
+                ],
+            ],
+        ]);
+
+        $this->assertStringContainsString('Middleware Stack', $output);
+        $this->assertStringContainsString('Route Binding', $output);
+        $this->assertStringContainsString('AuthMiddleware', $output);
+        $this->assertStringContainsString('GET /books/{book}', $output);
+    }
+
     public function testRenderIncludesUnifiedSparkUpgrades(): void
     {
         $output = SpeedTracker::render(45.0, 'GET', '/home', null, [

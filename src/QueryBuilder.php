@@ -1596,21 +1596,38 @@ class QueryBuilder
     /**
      * Paginate the query results across multiple pages.
      *
-     * @param int $perPage Number of items per page
+     * @param int|null $perPage Number of items per page (null uses API configuration and request input)
      * @param int|null $page Current page number (null to auto-detect from request)
-     * @param string $pageName Query parameter name for page number
+     * @param string|null $pageName Query parameter name for page number
      * @return Paginator
      */
-    public function paginate(int $perPage = 15, ?int $page = null, string $pageName = 'page', ?int $maxPerPage = null): Paginator
+    public function paginate(?int $perPage = null, ?int $page = null, ?string $pageName = null, ?int $maxPerPage = null): Paginator
     {
-        $configuredMax = isset(Application::$app) ? (Application::$app->config['pagination']['max_per_page'] ?? 100) : 100;
+        $apiPagination = isset(Application::$app)
+            ? (array) (Application::$app->config['api']['pagination'] ?? [])
+            : [];
+        $legacyPagination = isset(Application::$app)
+            ? (array) (Application::$app->config['pagination'] ?? [])
+            : [];
+        $pagination = array_replace($legacyPagination, $apiPagination);
+        $configuredMax = $pagination['max_per_page'] ?? 100;
+        $defaultPerPage = max(1, (int) ($pagination['default_per_page'] ?? 15));
+        $pageName ??= (string) ($pagination['page_parameter'] ?? 'page');
+        $perPageParameter = (string) ($pagination['per_page_parameter'] ?? 'per_page');
+
+        $request = isset(Application::$app) ? Application::$app->request : null;
+        if ($perPage === null) {
+            $requestedPerPage = $request?->query($perPageParameter, $_GET[$perPageParameter] ?? null)
+                ?? ($_GET[$perPageParameter] ?? null);
+            $perPage = is_numeric($requestedPerPage) ? (int) $requestedPerPage : $defaultPerPage;
+        }
+
         $maxPerPage = $maxPerPage ?? (int) $configuredMax;
         $maxPerPage = max(1, $maxPerPage);
         $perPage = max(1, min($perPage, $maxPerPage));
 
         if ($page === null) {
-            $req = Application::$app->request ?? null;
-            $rawPage = $req ? $req->query($pageName, 1) : ($_GET[$pageName] ?? 1);
+            $rawPage = $request ? $request->query($pageName, 1) : ($_GET[$pageName] ?? 1);
             $page = is_numeric($rawPage) ? (int)$rawPage : 1;
         }
 

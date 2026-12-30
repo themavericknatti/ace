@@ -32,6 +32,7 @@ class Application
     private mixed $previousErrorHandler = null;
     private bool $errorHandlersRegistered = false;
     private int $startTime = 0;
+    private ?int $testOutputBufferLevel = null;
 
     public function __construct(string $rootDir, array $config = [], bool $configLoaded = false)
     {
@@ -235,7 +236,8 @@ class Application
     public function handleException(\Throwable $exception): void
     {
         // Clear all active output buffers to ensure a clean error page response
-        while (ob_get_level() > 0) {
+        $bufferFloor = $this->testOutputBufferLevel ?? 0;
+        while (ob_get_level() > $bufferFloor) {
             ob_end_clean();
         }
 
@@ -274,13 +276,14 @@ class Application
                     $this->response->setHeader($name, $value);
                 }
                 echo $problem->body();
-                exit;
+                if ($this->testOutputBufferLevel === null) {
+                    exit;
+                }
+                return;
             }
 
             $this->response->setStatusCode($code);
-            if (!headers_sent()) {
-                header('Content-Type: application/json; charset=utf-8');
-            }
+            $this->response->setHeader('Content-Type', 'application/json; charset=utf-8');
 
             $message = $this->jsonErrorMessage($exception, $code, $isDebug);
             $payload = [
@@ -303,7 +306,10 @@ class Application
             }
 
             echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            exit;
+            if ($this->testOutputBufferLevel === null) {
+                exit;
+            }
+            return;
         }
 
         // Intelligent runtime error descriptions & actionable fix suggestions
@@ -328,7 +334,9 @@ class Application
         }
 
         echo $this->router->renderView($errorView, $errorData);
-        exit;
+        if ($this->testOutputBufferLevel === null) {
+            exit;
+        }
     }
 
     /**
@@ -373,6 +381,35 @@ class Application
      * Whether the current request is an API request (/api/* path)
      */
     public bool $isApiRequest = false;
+
+    /**
+     * Create an in-process HTTP test client for this application instance.
+     */
+    public function test(): HttpTestClient
+    {
+        return new HttpTestClient($this);
+    }
+
+    /**
+     * Run the normal application pipeline while capturing its response body.
+     * This is used by HttpTestClient so route and global middleware are exercised.
+     */
+    public function runForTest(): string
+    {
+        $baseLevel = ob_get_level();
+        ob_start();
+        $this->testOutputBufferLevel = ob_get_level();
+
+        try {
+            $this->run();
+            return (string) ob_get_clean();
+        } finally {
+            while (ob_get_level() > $baseLevel) {
+                ob_end_clean();
+            }
+            $this->testOutputBufferLevel = null;
+        }
+    }
 
     public function run(): void
     {
@@ -426,9 +463,7 @@ class Application
                 }
             } elseif ($this->request->method() !== 'head') {
                 if ($result instanceof \JsonSerializable || is_array($result)) {
-                    if (!headers_sent()) {
-                        header('Content-Type: application/json; charset=utf-8');
-                    }
+                    $this->response->setHeader('Content-Type', 'application/json; charset=utf-8');
                     echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 } elseif ($result !== null) {
                     $output = (string) $result;
@@ -452,6 +487,10 @@ class Application
                             ? ($this->db->getDriver() . ($this->lazyDb ? ' (lazy)' : ''))
                             : ($this->lazyDb ? 'lazy (unopened)' : 'none');
                         $sessionInfo = $this->session->isStarted() ? 'active' : 'not started';
+                        $routeFlight = $this->router->flightRecorder();
+                        $routeInfo = !empty($routeFlight['matched'])
+                            ? (($routeFlight['method'] ?? '') . ' ' . ($routeFlight['route'] ?? ''))
+                            : '';
                         $output = \Ace\Ui\SpeedTracker::inject($output, $durationMs, $this->request->method(), $path, [
                             'env' => $env,
                             'status' => http_response_code() ?: 200,
@@ -464,6 +503,8 @@ class Application
                             'db_queries' => $this->db !== null ? $this->db->getQueryCount() : 0,
                             'session' => $sessionInfo,
                             'request_id' => $this->requestId,
+                            'route' => $routeInfo,
+                            'route_flight' => $routeFlight,
                             'compile_errors' => (int) ($compileReport['error_count'] ?? 0),
                             'compile_warnings' => (int) ($compileReport['warning_count'] ?? 0),
                             'compile_issues' => (array) ($compileReport['issues'] ?? []),

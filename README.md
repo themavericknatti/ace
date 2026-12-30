@@ -24,8 +24,9 @@
 - 📦 **Background Job Queue**: File/Database-backed worker queues for asynchronous background task execution.
 - 💳 **Unified Payments Engine**: Driver-based payment gateway integration (Paystack, Stripe, Flutterwave).
 - 🔁 **API Idempotency Manager**: Mutation deduplication and duplicate-request protection for modern API backends.
+- 🛣️ **API Routing & Testing**: Explicit route/model binding, configurable API pagination limits, and an in-process HTTP test client that runs the normal middleware pipeline.
 - 📊 **Reporting-Ready QueryBuilder**: `groupBy`, `having`, aggregates, `pluck`, atomic increments, row-level locking, `whereHas`/`withCount`, subqueries/joins, `chunkById`/`cursor`/`lazy`, and full-table mutation protection.
-- 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, and production config caching.
+- 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, production config caching, and Spark route/middleware timing insights in development.
 - ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, increment support, tag-based invalidation (`Cache::tags()`), bounded self-cleaning (`Cache::prune()`), and drop-in **Redis** switch (`CACHE_DRIVER=redis`).
 - 🏎️ **Built-In Performance Defaults**: Persistent PDO connections, prepared statement caching, cross-request schema cache, `Model::insertMany()`, lean `getArrays()`/`raw()` reads, default timestamp skipping (`->withTimestamps()` to opt in), `DB_LAZY`, smart web/API `Session`, and `HealthCheck::opcacheStatus()`.
 - 🔍 **Framework Compiler & Dev Overlay**: Fast incremental analyzer (`php ace compile`, `--wait`, `--prod`, `compile:watch`) checking syntax, PSR-4, routes, views, models, unused/undefined variables, unreachable code, duplicate keys, and security — paired with isolated Shadow DOM **Compiler Overlay** and **Speed Tracker** widgets featuring **Spark**.
@@ -59,7 +60,7 @@ Ace Core organizes framework responsibilities into decoupled, reusable modules u
 | Module | Core Classes | Purpose |
 | :--- | :--- | :--- |
 | **Kernel & Container** | `Ace\Application`, `Ace\Container` | Application bootstrap lifecycle and dependency injection. |
-| **HTTP & Routing** | `Ace\Router`, `Ace\Route`, `Ace\Request`, `Ace\Response` | RESTful routing, route groups, URL parameters, and HTTP responses. |
+| **HTTP & Routing** | `Ace\Router`, `Ace\Route`, `Ace\Request`, `Ace\Response`, `Ace\HttpTestClient` | RESTful routing, explicit parameter binding, route groups, HTTP responses, and in-process application tests. |
 | **HTTP Client** | `Ace\Http`, `Ace\HttpResponse` | Fluent REST client for consuming external web services and APIs. |
 | **Storage & Disks** | `Ace\Storage`, `Ace\Storage\LocalStorageDriver` | Driver-based filesystem abstraction with public/local disks and URLs. |
 | **Database & ORM** | `Ace\Database`, `Ace\Model`, `Ace\QueryBuilder`, `Ace\Relations\*`, `Ace\Schema` | PDO abstraction, Soft Deletes, savepoint transactions, relationships, and cross-platform schema blueprints/checks. |
@@ -270,7 +271,50 @@ In your Blade templates (`views/**/*.php`):
 
 ---
 
-### 6. Built-in Web Application Firewall (`Ace\Firewall`)
+### API Routing, Pagination & In-Process HTTP Tests
+
+Bind a route parameter to a model using its primary key or a chosen field such as a slug:
+
+```php
+use App\Models\Book;
+
+$router->get('/api/books/{book}', fn(Book $book) => $book->toArray())
+    ->bind('book', Book::class, 'slug');
+```
+
+`paginate()` can read the page and page-size query parameters, apply a default, and cap the requested size. These defaults are optional and can live in `config/api.php`:
+
+```php
+return [
+    'pagination' => [
+        'default_per_page' => 20,
+        'max_per_page' => 100,
+        'page_parameter' => 'page',
+        'per_page_parameter' => 'per_page',
+    ],
+];
+```
+
+Then query using the configured values:
+
+```php
+$books = Book::query()->paginate(); // e.g. reads ?page=2&per_page=30
+```
+
+Test a route through the application and its middleware without starting a web server:
+
+```php
+$response = $app->test()->postJson('/api/books', ['title' => 'A Framework Guide']);
+
+$response->assertStatus(201)
+    ->assertJsonPath('data.title', 'A Framework Guide');
+```
+
+In development HTML pages, Spark Page Insights can also show the matched route, middleware stack, and route phase timings. See [GUIDE.md](GUIDE.md) for custom resolvers, test-client methods/assertions, and pagination configuration details.
+
+---
+
+### 7. Built-in Web Application Firewall (`Ace\Firewall`)
 
 Ace includes an out-of-the-box 8-layer security shield that inspects every request before it reaches routes or controllers:
 

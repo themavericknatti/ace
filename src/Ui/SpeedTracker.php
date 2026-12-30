@@ -166,6 +166,9 @@ class SpeedTracker
         $opcacheEnabled = (bool) ($details['opcache'] ?? (function_exists('opcache_get_status') && filter_var(ini_get('opcache.enable'), FILTER_VALIDATE_BOOLEAN)));
         $requestId = (string) ($details['request_id'] ?? '');
         $routeInfo = (string) ($details['route'] ?? '');
+        $routeFlight = (array) ($details['route_flight'] ?? []);
+        $routeTimings = (array) ($routeFlight['timings'] ?? []);
+        $routeMiddleware = array_values(array_filter((array) ($routeFlight['middleware'] ?? []), 'is_string'));
         $soundEnabled = filter_var($details['sound'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         $rows = [
@@ -187,6 +190,20 @@ class SpeedTracker
         }
         if ($routeInfo !== '') {
             $rows[] = ['label' => 'Route', 'value' => $routeInfo];
+            foreach ([
+                'resolution_ms' => 'Route Match',
+                'binding_ms' => 'Route Binding',
+                'middleware_ms' => 'Middleware',
+                'handler_ms' => 'Handler',
+                'total_ms' => 'Route Total',
+            ] as $timingKey => $label) {
+                if (isset($routeTimings[$timingKey])) {
+                    $rows[] = ['label' => $label, 'value' => number_format((float) $routeTimings[$timingKey], 2) . ' ms'];
+                }
+            }
+            if ($routeMiddleware !== []) {
+                $rows[] = ['label' => 'Middleware Stack', 'value' => implode(', ', array_slice($routeMiddleware, 0, 5))];
+            }
         }
         if ($requestId !== '') {
             $rows[] = ['label' => 'Request ID', 'value' => substr($requestId, 0, 12)];

@@ -8,6 +8,7 @@ class Request
     protected ?array $cachedBody = null;
     protected ?array $cachedRawBody = null;
     protected ?array $cachedQuery = null;
+    protected ?string $testRequestContent = null;
     /**
      * The validated API key record (set by ApiKeyMiddleware)
      */
@@ -579,10 +580,24 @@ class Request
 
     public function getRawRequestContent(): string
     {
+        if ($this->testRequestContent !== null) {
+            return $this->testRequestContent;
+        }
+
         if ($this->rawRequestContent === null) {
             $this->rawRequestContent = (string)@file_get_contents('php://input');
         }
         return $this->rawRequestContent;
+    }
+
+    /**
+     * Set the raw body for an in-process request, primarily for framework tests.
+     */
+    public function setRawRequestContent(string $content): void
+    {
+        $this->testRequestContent = $content;
+        $this->rawRequestContent = null;
+        $this->resetInputCache();
     }
 
     protected function trustedProxyAddresses(): array
