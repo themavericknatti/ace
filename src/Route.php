@@ -66,4 +66,15 @@ class Route
         $this->router->markRoutePublic($this->method, $this->path);
         return $this;
     }
+
+    /**
+     * Attach OpenAPI operation metadata to this route.
+     *
+     * @param array<string, mixed> $metadata
+     */
+    public function openApi(array $metadata): self
+    {
+        $this->router->setRouteOpenApiMetadata($this->method, $this->path, $metadata);
+        return $this;
+    }
 }

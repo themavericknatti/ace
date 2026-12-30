@@ -164,6 +164,7 @@ class CliUi
             'Core' => [
                 ['serve', 'Start the local development server'],
                 ['route:list [--method=X] [--path=X]', 'List registered routes'],
+                ['openapi:export [--output=FILE] [--path=X] [--stdout]', 'Generate an OpenAPI 3.1 JSON document'],
                 ['tinker', 'Start the interactive PHP REPL console'],
                 ['test', 'Run the PHPUnit test suite'],
                 ['health', 'Run environment, storage, and DB checks'],

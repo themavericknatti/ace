@@ -116,6 +116,11 @@ class Application
         $this->session = new Session(!$this->isApiRequest, $sessionLazy);
         $this->view = new View(self::$ROOT_DIR . '/views', self::$ROOT_DIR . '/storage/views', $this->templates);
         $this->router = new Router($this->request, $this->response);
+        OpenApi::registerDevelopmentRoutes(
+            $this->router,
+            (array) ($this->config['openapi'] ?? []),
+            (string) ($this->config['env'] ?? $_ENV['APP_ENV'] ?? 'production')
+        );
         $this->controller = new Controller($this->request, $this->response);
 
 

@@ -13,6 +13,7 @@ class Router
     protected array $namedRoutes = [];
     protected array $routeMiddlewares = [];
     protected array $routeConstraints = [];
+    protected array $routeOpenApiMetadata = [];
     protected array $compiledRoutes = [];
     protected array $dynamicIndex = [];
     protected ?array $autoNamedRoutes = null;
@@ -154,6 +155,17 @@ class Router
     public function markRoutePublic(string $method, string $path): void
     {
         $this->publicRoutes[strtolower($method) . ':' . $path] = true;
+    }
+
+    /**
+     * Attach OpenAPI metadata to a registered route.
+     *
+     * @param array<string, mixed> $metadata
+     */
+    public function setRouteOpenApiMetadata(string $method, string $path, array $metadata): void
+    {
+        $key = strtolower($method) . ':' . $path;
+        $this->routeOpenApiMetadata[$key] = array_replace($this->routeOpenApiMetadata[$key] ?? [], $metadata);
     }
 
     /**
@@ -385,6 +397,29 @@ class Router
         }
 
         return $routes;
+    }
+
+    /**
+     * Return route definitions required by OpenAPI generation, including callbacks.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getOpenApiRoutes(): array
+    {
+        $definitions = [];
+        foreach ($this->getRoutes() as $route) {
+            $method = strtolower((string) $route['method']);
+            $path = (string) $route['path'];
+            $key = $method . ':' . $path;
+
+            $definitions[] = $route + [
+                'callback' => $this->routes[$method][$path] ?? null,
+                'constraints' => $this->routeConstraints[$key] ?? [],
+                'openapi' => $this->routeOpenApiMetadata[$key] ?? [],
+            ];
+        }
+
+        return $definitions;
     }
 
     protected function autoRouteNameForPath(string $path): ?string

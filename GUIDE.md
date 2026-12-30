@@ -243,6 +243,35 @@ $router->post('/api/v1/articles', function (\Ace\Request $request, \Ace\Response
 
 Arrays and `JsonSerializable` route results continue to be encoded as JSON automatically. The existing `$response->json()` helper remains available for immediate output.
 
+**OpenAPI 3.1: route metadata, export, and development docs:**
+- Ace generates an OpenAPI 3.1 JSON document from `/api` routes and explicitly annotated routes, including path constraints, API-key middleware, and common string-based `FormRequest::rules()` without invoking route handlers or request constructors.
+- Add metadata that cannot be inferred with `->openApi([...])`; supported operation fields include `summary`, `description`, `tags`, `operationId`, `parameters`, `requestBody`, `responses`, `security`, `deprecated`, and `externalDocs`.
+
+```php
+$router->post('/api/v1/users', [UserController::class, 'store'])
+    ->openApi([
+        'summary' => 'Create a user',
+        'tags' => ['Users'],
+        'responses' => [
+            '201' => ['description' => 'User created'],
+        ],
+    ]);
+```
+
+- Export the complete document to `storage/openapi.json` with `php ace openapi:export`. Use `--path=/api` to filter routes, `--output=public/openapi.json` to select a file, or `--stdout` to print JSON.
+- The interactive Swagger UI is disabled by default. To enable it in local development only, add `config/openapi.php`:
+
+```php
+<?php
+
+return [
+    'info' => ['title' => 'My API', 'version' => '1.0.0'],
+    'docs' => ['enabled' => true], // /api/docs and /api/docs/openapi.json
+];
+```
+
+The framework refuses to register these browser routes in production even if the option is enabled. Swagger UI assets load from the unpkg CDN when the development docs page is opened.
+
 **URL Generation in Views:**
 ```php
 route('users.show', $user->id)  // → /users/42
