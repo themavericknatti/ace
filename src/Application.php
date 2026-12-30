@@ -26,6 +26,7 @@ class Application
     public array $config = [];
     public Container $container;
     public string $requestId;
+    public RequestContext $requestContext;
     private static array $settingsFileCache = [];
     private mixed $previousExceptionHandler = null;
     private mixed $previousErrorHandler = null;
@@ -106,6 +107,7 @@ class Application
 
         // Core component instances
         $this->request = new Request();
+        $this->requestContext = RequestContext::reset($this->requestId, $this->request);
         $this->response = new Response();
         $requestPath = $this->request->getPath();
         $this->isApiRequest = $requestPath === '/api' || str_starts_with($requestPath, '/api/');
@@ -262,9 +264,19 @@ class Application
             || ($_ENV['APP_ENV'] ?? 'development') === 'development'
         ));
 
-        $isJson = $this->request->expectsJson() || $this->request->isJson();
+        $isJson = $exception instanceof ApiException || $this->request->expectsJson() || $this->request->isJson();
 
         if ($isJson) {
+            if ($exception instanceof ApiException) {
+                $problem = ProblemDetails::send($exception, $this->request->getPath());
+                $this->response->setStatusCode($problem->statusCode());
+                foreach ($problem->headers() as $name => $value) {
+                    $this->response->setHeader($name, $value);
+                }
+                echo $problem->body();
+                exit;
+            }
+
             $this->response->setStatusCode($code);
             if (!headers_sent()) {
                 header('Content-Type: application/json; charset=utf-8');
@@ -728,6 +740,7 @@ class Application
     {
         $this->container->singleton(Application::class, fn() => $this);
         $this->container->singleton(Request::class, fn() => $this->request);
+        $this->container->singleton(RequestContext::class, fn() => $this->requestContext);
         $this->container->singleton(Response::class, fn() => $this->response);
         $this->container->singleton(Session::class, fn() => $this->session);
         $this->container->singleton(View::class, fn() => $this->view);

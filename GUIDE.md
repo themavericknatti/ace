@@ -1631,6 +1631,73 @@ Always return consistent JSON from API controllers:
 }
 ```
 
+For API errors, Ace can also return an RFC 9457-style Problem Details document.
+`ProblemDetails::render()` returns a normal `JsonResponse`, so it works with
+route/controller return values and retains the standard status/header handling:
+
+```php
+use Ace\ApiException;
+use Ace\ProblemDetails;
+
+$router->get('/api/v1/books/{id}', function (string $id) {
+    $book = findBook($id);
+    if ($book === null) {
+        throw new ApiException(
+            httpStatus: 404,
+            errorCode: 'BOOK_NOT_FOUND',
+            detail: 'The requested book was not found.',
+            meta: ['resource' => 'book'],
+        );
+    }
+
+    return ['data' => $book];
+});
+
+// From a controller action, return a problem response explicitly when needed:
+return ProblemDetails::render(
+    status: 422,
+    code: 'INVALID_INPUT',
+    detail: 'One or more fields are invalid.',
+    errors: ['title' => ['The title field is required.']],
+);
+```
+
+An uncaught `ApiException` is automatically converted to the same
+`application/problem+json` response. The payload includes a request ID in
+`meta.request_id` and the `X-Request-ID` header; `instance` defaults to the
+current request path without its query string. Set `API_PROBLEM_BASE_URL` (or
+`api.problem_base_url` in configuration) to use your own problem type URI base;
+the default is `urn:ace:problems`. Custom response headers can be passed through
+the exception or `ProblemDetails::render()`, except that the framework keeps
+the problem content type and request ID authoritative.
+
+`ApiException` includes factories for common API failures, so handlers can
+throw a clear, consistent error without repeating status codes and titles:
+
+```php
+use Ace\ApiException;
+
+if ($book === null) {
+    throw ApiException::notFound('The requested book was not found.');
+}
+
+if (!$context->hasAbility('books.update')) {
+    throw ApiException::forbidden('BOOK_UPDATE_FORBIDDEN');
+}
+
+throw ApiException::validation([
+    'title' => ['The title field is required.'],
+]);
+
+throw ApiException::rateLimited(30); // Adds a Retry-After: 30 header.
+```
+
+Available factories are `validation()`, `invalidQuery()`, `unauthorized()`,
+`forbidden()`, `notFound()`, `conflict()`, `rateLimited()`, and `badRequest()`.
+They return `ApiException` instances and can be thrown to use Ace's automatic
+Problem Details handling. Pass a custom error code/detail where supported, or
+use the constructor directly for an application-specific status and metadata.
+
 ---
 
 > **AI AGENTS**: When generating code for an Ace Framework project, ALWAYS follow
@@ -2353,6 +2420,15 @@ All features work by default; set any toggle to `false` to disable it. The
 - Every `Application` instance generates/accepts `X-Request-Id` and echoes it
   back on the response (unless `REQUEST_ID_ENABLED=false`). Use `request_id()`
   in controllers/views.
+- `Ace\RequestContext::current()` exposes the per-application context, also
+  available as `$app->requestContext` or through the container. It carries the
+  request ID, trusted client IP, user agent, and optional identity/ability data;
+  your authentication middleware should populate `userId`, `role`, `abilities`,
+  and related fields after validating credentials. Use `hasRole('editor')` with
+  any role name defined by your project, `isGuest()` or `isAuthenticated()` for
+  authentication state, and `hasAbility()` for permission checks. `isAdmin()`
+  remains an optional shortcut for the framework's common admin role names.
+
 - `Logger` is wired to `config/logging.php` automatically: set `LOG_FORMAT=json`
   for newline-delimited JSON logs, `LOG_LEVEL` for minimum severity, or
   `LOG_ENABLED=false` to disable file logging.
@@ -2360,6 +2436,27 @@ All features work by default; set any toggle to `false` to disable it. The
   `exception` include the request ID automatically.
 - 5xx exceptions handled by the framework are logged automatically through
   `Logger::exception()`.
+
+For example, authentication middleware can populate the context after it has
+validated the session or token; controllers and other services can then use
+the same request-scoped identity and permission data:
+
+```php
+use Ace\RequestContext;
+
+$context = RequestContext::current();
+$context->userId = (int) $user['id'];
+$context->role = (string) ($user['role'] ?? 'user');
+$context->abilities = $user['abilities'] ?? [];
+
+if ($context->isAuthenticated() && $context->hasAbility('profile.update')) {
+    // Allow the profile update.
+}
+```
+
+Use your application's role and ability names; a project that does not use
+roles can rely on abilities alone. Leave `userId` unset for an unauthenticated
+request, for which `isGuest()` returns `true`.
 
 ### Health Checks and Config Cache
 
