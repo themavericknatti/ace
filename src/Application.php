@@ -442,12 +442,13 @@ class Application
                             'request_id' => $this->requestId,
                             'compile_errors' => (int) ($compileReport['error_count'] ?? 0),
                             'compile_warnings' => (int) ($compileReport['warning_count'] ?? 0),
+                            'compile_issues' => (array) ($compileReport['issues'] ?? []),
                             'sound' => filter_var($this->config['speed_tracker_sound'] ?? ($_ENV['SPEED_TRACKER_SOUND'] ?? 'false'), FILTER_VALIDATE_BOOLEAN),
                         ]);
                     }
 
                     if ($isDevEnv && \Ace\Ui\CompilerOverlay::shouldInject($output, $env, $compileReport, $this->isApiRequest)) {
-                        // Start hidden when the unified SpeedTracker badge is present; clicking Spark opens it.
+                        // Start hidden when the SpeedTracker is present; its diagnostic badge opens the full report.
                         $output = \Ace\Ui\CompilerOverlay::inject($output, $compileReport, $trackerEnabled, self::$ROOT_DIR);
                     }
                     echo $output;

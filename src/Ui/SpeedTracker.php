@@ -84,6 +84,33 @@ class SpeedTracker
 
         $compileErrors = (int) ($details['compile_errors'] ?? 0);
         $compileWarnings = (int) ($details['compile_warnings'] ?? 0);
+        $rawCompileIssues = array_values(array_filter((array) ($details['compile_issues'] ?? []), 'is_array'));
+        if ($compileErrors === 0 && $compileWarnings === 0) {
+            foreach ($rawCompileIssues as $issue) {
+                if (strtolower((string) ($issue['severity'] ?? 'error')) === 'error') {
+                    $compileErrors++;
+                } else {
+                    $compileWarnings++;
+                }
+            }
+        }
+        $compileIssues = [];
+        foreach (array_slice($rawCompileIssues, 0, 8) as $issue) {
+            $severity = strtolower((string) ($issue['severity'] ?? 'error'));
+            $file = str_replace('\\', '/', trim((string) ($issue['file'] ?? '')));
+            $line = (int) ($issue['line'] ?? 0);
+            $location = $file;
+            if ($line > 0) {
+                $location .= ($location !== '' ? ':' : 'Line ') . $line;
+            }
+            $compileIssues[] = [
+                'severity' => htmlspecialchars($severity, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'category' => htmlspecialchars(strtoupper((string) ($issue['category'] ?? 'check')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'location' => htmlspecialchars($location !== '' ? $location : 'Source location unavailable', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'message' => htmlspecialchars(trim((string) ($issue['message'] ?? 'No diagnostic message was provided.')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'hint' => htmlspecialchars(trim((string) ($issue['hint'] ?? '')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+            ];
+        }
         $dbQueries = isset($details['db_queries']) ? (int) $details['db_queries'] : null;
         $cacheHits = isset($details['cache_hits']) ? (int) $details['cache_hits'] : null;
         $cacheMisses = isset($details['cache_misses']) ? (int) $details['cache_misses'] : null;
@@ -92,12 +119,16 @@ class SpeedTracker
             $mood = 'error';
             $accent = '#f43f5e';
             $accentSoft = 'rgba(244, 63, 94, 0.18)';
-            $message = "{$compileErrors} compile error" . ($compileErrors === 1 ? '' : 's') . " · {$msLabel}";
-        } elseif ($compileWarnings > 0 && $ms < 300) {
+            $message = "{$compileErrors} compile error" . ($compileErrors === 1 ? '' : 's');
+            if ($compileWarnings > 0) {
+                $message .= " · {$compileWarnings} compiler warning" . ($compileWarnings === 1 ? '' : 's');
+            }
+            $message .= " · {$msLabel}";
+        } elseif ($compileWarnings > 0) {
             $mood = 'warning';
             $accent = '#f59e0b';
             $accentSoft = 'rgba(245, 158, 11, 0.18)';
-            $message = "{$compileWarnings} warning" . ($compileWarnings === 1 ? '' : 's') . " · {$msLabel}";
+            $message = "{$compileWarnings} compiler warning" . ($compileWarnings === 1 ? '' : 's') . " · {$msLabel}";
         } elseif ($ms < 100) {
             $mood = 'happy';
             $accent = '#10b981';
@@ -163,7 +194,12 @@ class SpeedTracker
 
         $tips = [];
         if ($compileErrors > 0) {
-            $tips[] = "Compiler reported {$compileErrors} error(s) — click the badge to inspect exact lines.";
+            $tips[] = "Compiler reported {$compileErrors} error(s) — open Spark's insights for the message and suggested fix, or click the badge for the full report.";
+        } elseif ($compileWarnings > 0) {
+            $tips[] = "Compiler reported {$compileWarnings} warning(s) — open Spark's insights for the message and suggested fix.";
+            if ($rawCompileIssues === []) {
+                $tips[] = 'No issue details were saved with this report. Run php ace compile --fresh to refresh the compiler report.';
+            }
         }
         if ($ms >= 700) {
             $tips[] = 'Slow response — check DB indexes, N+1 queries, or heavy loops.';
@@ -187,6 +223,8 @@ class SpeedTracker
             $tips
         );
 
+        $compilerIssueCount = count($rawCompileIssues);
+
         $badges = [];
         if ($dbQueries !== null) {
             $badges[] = "DB: {$dbQueries}q";
@@ -198,7 +236,7 @@ class SpeedTracker
         $payload = json_encode([
             'mascot' => $mascotHtml,
             'mood' => $mood,
-            'isFast' => $ms < 100 && $compileErrors === 0,
+            'isFast' => $ms < 100 && $compileErrors === 0 && $compileWarnings === 0,
             'message' => $safeMessage,
             'method' => $safeMethod,
             'path' => $safePath,
@@ -210,6 +248,8 @@ class SpeedTracker
             'requestId' => htmlspecialchars($requestId, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
             'compileErrors' => $compileErrors,
             'compileWarnings' => $compileWarnings,
+            'compileIssues' => $compileIssues,
+            'compilerIssueCount' => $compilerIssueCount,
             'badges' => $badges,
             'rows' => $escapedRows,
             'tips' => $escapedTips,
@@ -311,6 +351,19 @@ class SpeedTracker
     '.ace-st-act:hover { border-color: ' + data.accent + '; color: ' + data.accent + '; }',
     '.ace-st-tips { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--st-border); font-size: 11px; line-height: 1.4; color: var(--st-muted); }',
     '.ace-st-tip + .ace-st-tip { margin-top: 4px; }',
+    '.ace-st-diagnostics { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--st-border); max-height: 190px; overflow: auto; }',
+    '.ace-st-diagnostics-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 10px; font-weight: 800; color: var(--st-fg); text-transform: uppercase; letter-spacing: .04em; }',
+    '.ace-st-diag { padding: 6px 7px; border: 1px solid var(--st-border); border-left: 2px solid #f59e0b; border-radius: 7px; }',
+    '.ace-st-diag.is-error { border-left-color: #f43f5e; }',
+    '.ace-st-diag + .ace-st-diag { margin-top: 5px; }',
+    '.ace-st-diag-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 9px; color: var(--st-muted); }',
+    '.ace-st-diag-severity { font-weight: 800; text-transform: uppercase; color: #fcd34d; }',
+    '.ace-st-diag.is-error .ace-st-diag-severity { color: #fda4af; }',
+    '.ace-st-diag-location { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }',
+    '.ace-st-diag-message, .ace-st-diag-fix { margin-top: 4px; font-size: 10.5px; line-height: 1.35; color: var(--st-fg); overflow-wrap: anywhere; }',
+    '.ace-st-diag-fix { color: var(--st-muted); }',
+    '.ace-st-diag-empty { font-size: 10.5px; line-height: 1.4; color: var(--st-muted); }',
+    '.ace-st-diag-open { margin-top: 6px; border: 0; padding: 0; background: transparent; color: ' + data.accent + '; font-size: 10px; font-weight: 700; cursor: pointer; }',
     '.ace-st-card { position: relative; background: var(--st-bg); color: var(--st-fg); border: 1px solid ' + data.accent + '66; border-radius: 14px; padding: 9px 30px 9px 12px; box-shadow: 0 12px 32px var(--st-shadow), 0 0 0 1px ' + data.accentSoft + '; min-width: 178px; max-width: 290px; cursor: grab; user-select: none; }',
     '.ace-st-card:active { cursor: grabbing; }',
     '.ace-st-msg { font-size: 13px; font-weight: 700; color: ' + data.accent + '; letter-spacing: -.01em; line-height: 1.25; }',
@@ -374,20 +427,45 @@ class SpeedTracker
   if (streakText) tipsHtml += '<div class="ace-st-tip">&bull; ' + streakText + '</div>';
   if (greeting) tipsHtml += '<div class="ace-st-tip">&bull; ' + greeting + '</div>';
 
+  var compilerDiagnosticsHtml = '';
+  var diagnosticCount = data.compileErrors + data.compileWarnings;
+  if (diagnosticCount > 0) {
+    var diagnosticSummary = [];
+    if (data.compileErrors > 0) diagnosticSummary.push(data.compileErrors + ' error' + (data.compileErrors === 1 ? '' : 's'));
+    if (data.compileWarnings > 0) diagnosticSummary.push(data.compileWarnings + ' warning' + (data.compileWarnings === 1 ? '' : 's'));
+    var diagnosticItemsHtml = (data.compileIssues || []).map(function (issue) {
+      return '<article class="ace-st-diag is-' + issue.severity + '">' +
+        '<div class="ace-st-diag-meta"><span class="ace-st-diag-severity">' + issue.severity + '</span><span>' + issue.category + '</span><span class="ace-st-diag-location">' + issue.location + '</span></div>' +
+        '<div class="ace-st-diag-message">' + issue.message + '</div>' +
+        (issue.hint ? '<div class="ace-st-diag-fix"><strong>Suggested fix:</strong> ' + issue.hint + '</div>' : '') +
+      '</article>';
+    }).join('');
+    if (!diagnosticItemsHtml) {
+      diagnosticItemsHtml = '<div class="ace-st-diag-empty">The compiler report lists ' + diagnosticSummary.join(' and ') + ', but has no source details. Run php ace compile --fresh to refresh it.</div>';
+    } else if (data.compilerIssueCount > data.compileIssues.length) {
+      diagnosticItemsHtml += '<div class="ace-st-diag-empty">Showing ' + data.compileIssues.length + ' of ' + data.compilerIssueCount + ' diagnostics.</div>';
+    }
+    compilerDiagnosticsHtml = '<section class="ace-st-diagnostics" aria-label="Compiler diagnostics">' +
+      '<div class="ace-st-diagnostics-head"><span>Compiler diagnostics</span><span>' + diagnosticSummary.join(' · ') + '</span></div>' +
+      diagnosticItemsHtml +
+      '<button type="button" class="ace-st-diag-open" data-ace-st-open-compiler>Open full compiler report</button>' +
+    '</section>';
+  }
+
   var badgesHtml = (data.badges || []).map(function (b) {
     return '<span class="ace-st-badge">' + b + '</span>';
   }).join('');
   if (data.compileErrors > 0) {
-    badgesHtml += '<button type="button" class="ace-st-badge is-err" data-ace-st-open-compiler>' + data.compileErrors + ' error(s)</button>';
+    badgesHtml += '<button type="button" class="ace-st-badge is-err" data-ace-st-open-compiler>' + data.compileErrors + ' compile error' + (data.compileErrors === 1 ? '' : 's') + '</button>';
   } else if (data.compileWarnings > 0) {
-    badgesHtml += '<button type="button" class="ace-st-badge is-warn" data-ace-st-open-compiler>' + data.compileWarnings + ' warn</button>';
+    badgesHtml += '<button type="button" class="ace-st-badge is-warn" data-ace-st-open-compiler>' + data.compileWarnings + ' compiler warning' + (data.compileWarnings === 1 ? '' : 's') + '</button>';
   }
 
   var countBadgeHtml = '';
   if (data.compileErrors > 0) {
-    countBadgeHtml = '<button type="button" class="ace-st-count" data-ace-st-open-compiler title="View compile errors">' + data.compileErrors + '</button>';
+    countBadgeHtml = '<button type="button" class="ace-st-count" data-ace-st-open-compiler title="View compiler errors">' + data.compileErrors + '</button>';
   } else if (data.compileWarnings > 0) {
-    countBadgeHtml = '<button type="button" class="ace-st-count is-warn" data-ace-st-open-compiler title="View compile warnings">' + data.compileWarnings + '</button>';
+    countBadgeHtml = '<button type="button" class="ace-st-count is-warn" data-ace-st-open-compiler title="View compiler warnings">' + data.compileWarnings + '</button>';
   }
 
   var wrap = document.createElement('div');
@@ -404,6 +482,7 @@ class SpeedTracker
         '<button type="button" class="ace-st-close" data-ace-st-panel-close aria-label="Close insights">&times;</button>' +
       '</div>' +
       '<div class="ace-st-grid">' + rowsHtml + '</div>' +
+      compilerDiagnosticsHtml +
       '<div class="ace-st-actions">' +
         (data.requestId ? '<button type="button" class="ace-st-act" data-ace-st-copy-id>Copy Req ID</button>' : '') +
         '<button type="button" class="ace-st-act" data-ace-st-theme-toggle>Theme</button>' +
@@ -453,11 +532,7 @@ class SpeedTracker
   if (mascotBtn) {
     mascotBtn.addEventListener('click', function () {
       boop();
-      if (data.compileErrors > 0) {
-        openCompiler();
-      } else {
-        togglePanel();
-      }
+      togglePanel();
     });
   }
   wrap.querySelectorAll('[data-ace-st-open-compiler]').forEach(function (el) {

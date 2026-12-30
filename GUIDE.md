@@ -3099,11 +3099,11 @@ php ace compile:watch --interval=1
 
 Both tools run **only in `local` / `development` / `dev` mode**, are skipped on API/CLI requests, and render inside isolated **Shadow DOM** roots (`:host { all: initial; }`) so they never affect your app's CSS or templates:
 
-- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. When the Speed Tracker is active, the overlay starts hidden and opens when you click Spark or the error count badge. Press `ESC` or click **Dismiss** to close.
+- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. Warning-only reports open the same diagnostic view with clear, non-blocking guidance; incomplete reports tell you to run `php ace compile --fresh` to regenerate details. When the Speed Tracker is active, the overlay starts hidden and opens when you click the error/warning count badge or **Open full compiler report** in Spark's insights. Press `ESC` or click **Dismiss** to close.
 - **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh` badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting).
   - **Drag** the card to snap it to any corner (persisted in `localStorage`).
-  - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with Copy Req ID, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**.
-  - Moods: `happy` (`< 100 ms`), `neutral` (`100–300 ms`), `curious` (`300–700 ms`), `error` (`>= 700 ms` or compile errors), `warning` (compile warnings), `sleep` (idle), and `celebrate`.
+  - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with request/runtime details, compiler diagnostic messages, source locations, suggested fixes, Copy Req ID, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**. Use **Open full compiler report** for code excerpts and editor links.
+  - Moods: `happy` (`< 100 ms`), `neutral` (`100–300 ms`), `curious` (`300–700 ms`), `error` (`>= 700 ms` or compile errors), `warning` (compile warnings, prioritized over latency), `sleep` (idle), and `celebrate`.
 
 ```env
 SPEED_TRACKER_ENABLED=true

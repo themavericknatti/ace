@@ -92,4 +92,58 @@ class SpeedTrackerTest extends TestCase
         $this->assertStringContainsString('data-ace-st-drag', $output);
         $this->assertStringContainsString('ace_st_streak', $output);
     }
+
+    public function testRenderShowsCompilerWarningDetailsInSparkInsights(): void
+    {
+        $output = SpeedTracker::render(320.0, 'GET', '/home', null, [
+            'compile_warnings' => 1,
+            'compile_issues' => [[
+                'severity' => 'warning',
+                'category' => 'unused_var',
+                'file' => 'app/Controllers/HomeController.php',
+                'line' => 12,
+                'message' => 'Variable $unused is assigned but never used.',
+                'hint' => 'Remove this variable or use it.',
+            ]],
+        ]);
+
+        $this->assertStringContainsString('1 compiler warning', $output);
+        $this->assertStringContainsString('data-mood=\"warning\"', $output);
+        $this->assertStringContainsString('"isFast":false', $output);
+        $this->assertStringContainsString('Compiler diagnostics', $output);
+        $this->assertStringContainsString('app/Controllers/HomeController.php:12', $output);
+        $this->assertStringContainsString('Variable $unused is assigned but never used.', $output);
+        $this->assertStringContainsString('Remove this variable or use it.', $output);
+        $this->assertStringContainsString('data-ace-st-open-compiler', $output);
+    }
+
+    public function testRenderExplainsWhenCompilerCountsHaveNoIssueDetails(): void
+    {
+        $output = SpeedTracker::render(45.0, 'GET', '/', null, [
+            'compile_warnings' => 1,
+        ]);
+
+        $this->assertStringContainsString('The compiler report lists ', $output);
+        $this->assertStringContainsString(', but has no source details.', $output);
+        $this->assertStringContainsString('php ace compile --fresh', $output);
+    }
+
+    public function testRenderEscapesCompilerDiagnosticDetails(): void
+    {
+        $output = SpeedTracker::render(45.0, 'GET', '/', null, [
+            'compile_warnings' => 1,
+            'compile_issues' => [[
+                'severity' => 'warning',
+                'category' => 'unsafe',
+                'file' => 'app/<img src=x onerror=alert(1)>.php',
+                'line' => 1,
+                'message' => '<script>alert(1)</script>',
+                'hint' => 'Use &lt;safe&gt; output.',
+            ]],
+        ]);
+
+        $this->assertStringNotContainsString('<script>alert(1)</script>', $output);
+        $this->assertStringNotContainsString('<img src=x onerror=alert(1)>', $output);
+        $this->assertStringContainsString('\\u0026lt;script\\u0026gt;alert(1)\\u0026lt;/script\\u0026gt;', $output);
+    }
 }

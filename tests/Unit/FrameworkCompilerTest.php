@@ -146,11 +146,69 @@ PHP;
         $html = CompilerOverlay::inject('<html><body><h1>App</h1></body></html>', $report, true, 'C:/xampp/htdocs/ace');
         $this->assertStringContainsString('data-ace-compiler-overlay', $html);
         $this->assertStringContainsString('attachShadow', $html);
-        $this->assertStringContainsString('Spark caught 1 compile error', $html);
+        $this->assertStringContainsString('Spark found 1 compile error', $html);
+        $this->assertStringContainsString('and 2 compiler warnings', $html);
         $this->assertStringContainsString('HomeController.php:12', $html);
         $this->assertStringContainsString('ace-mascot-svg', $html);
         $this->assertStringContainsString('vscode://file/', $html);
         $this->assertStringContainsString('data-ace-co-copy', $html);
         $this->assertStringContainsString('ace:open-compiler-overlay', $html);
+    }
+
+    public function testCompilerOverlayTreatsWarningOnlyReportsAsActionable(): void
+    {
+        $report = [
+            'error_count' => 0,
+            'warning_count' => 1,
+            'issues' => [[
+                'severity' => 'warning',
+                'category' => 'unused_var',
+                'file' => 'app/Controllers/HomeController.php',
+                'line' => 12,
+                'message' => 'Variable $unused is assigned but never used.',
+            ]],
+        ];
+
+        $this->assertTrue(CompilerOverlay::hasDiagnostics($report));
+        $this->assertFalse(CompilerOverlay::hasDiagnostics(['error_count' => 0, 'warning_count' => 0, 'issues' => []]));
+    }
+
+    public function testCompilerOverlayShowsSpecificWarningAndFixDetails(): void
+    {
+        $report = [
+            'error_count' => 0,
+            'warning_count' => 1,
+            'checked_at' => '2026-12-27T00:00:00+00:00',
+            'issues' => [[
+                'file' => 'app/Controllers/HomeController.php',
+                'line' => 12,
+                'severity' => 'warning',
+                'category' => 'unused_var',
+                'message' => 'Variable $unused is assigned but never used.',
+                'hint' => 'Remove this variable or use it.',
+                'snippet' => [['num' => 12, 'code' => '$unused = true;', 'focus' => true]],
+            ]],
+        ];
+
+        $html = CompilerOverlay::render($report, false, 'C:/xampp/htdocs/ace');
+
+        $this->assertStringContainsString('Spark found 1 compiler warning', $html);
+        $this->assertStringContainsString('app/Controllers/HomeController.php:12', $html);
+        $this->assertStringContainsString('Variable $unused is assigned but never used.', $html);
+        $this->assertStringContainsString('Fix: Remove this variable or use it.', $html);
+        $this->assertStringContainsString('$unused = true;', $html);
+        $this->assertStringContainsString('This warning will not stop compilation', $html);
+    }
+
+    public function testCompilerOverlayExplainsMissingDiagnosticDetails(): void
+    {
+        $html = CompilerOverlay::render([
+            'error_count' => 0,
+            'warning_count' => 1,
+            'issues' => [],
+        ]);
+
+        $this->assertStringContainsString('The compiler report lists 1 diagnostic', $html);
+        $this->assertStringContainsString('php ace compile --fresh', $html);
     }
 }

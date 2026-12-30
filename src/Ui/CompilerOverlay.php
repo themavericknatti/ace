@@ -6,7 +6,7 @@ use Ace\FrameworkCompiler;
 
 /**
  * CompilerOverlay — Renders an isolated Shadow DOM overlay featuring Spark
- * when the Ace FrameworkCompiler reports errors in development mode.
+ * when the Ace FrameworkCompiler reports diagnostics in development mode.
  */
 class CompilerOverlay
 {
@@ -26,7 +26,7 @@ class CompilerOverlay
             return false;
         }
 
-        if ((int) ($report['error_count'] ?? 0) <= 0) {
+        if (!self::hasDiagnostics($report)) {
             return false;
         }
 
@@ -39,6 +39,30 @@ class CompilerOverlay
         }
 
         return true;
+    }
+
+    /**
+     * Whether a compiler report contains errors, warnings, or issue details.
+     *
+     * @param array<string, mixed>|null $report
+     */
+    public static function hasDiagnostics(?array $report): bool
+    {
+        if ($report === null) {
+            return false;
+        }
+
+        if ((int) ($report['error_count'] ?? 0) > 0 || (int) ($report['warning_count'] ?? 0) > 0) {
+            return true;
+        }
+
+        foreach ((array) ($report['issues'] ?? []) as $issue) {
+            if (is_array($issue)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -65,12 +89,25 @@ class CompilerOverlay
     {
         $errorCount = (int) ($report['error_count'] ?? 0);
         $warningCount = (int) ($report['warning_count'] ?? 0);
+        $reportIssues = array_values(array_filter((array) ($report['issues'] ?? []), 'is_array'));
+        if ($errorCount === 0 && $warningCount === 0 && $reportIssues !== []) {
+            foreach ($reportIssues as $issue) {
+                if (($issue['severity'] ?? 'error') === 'error') {
+                    $errorCount++;
+                } else {
+                    $warningCount++;
+                }
+            }
+        }
         $checkedAt = (string) ($report['checked_at'] ?? '');
         $mascotHtml = Mascot::render($errorCount > 0 ? 'error' : 'warning', 78, null);
         $baseRoot = rtrim(str_replace('\\', '/', $rootDir ?? (\Ace\Application::$ROOT_DIR ?? '')), '/');
+        $accent = $errorCount > 0 ? '#f43f5e' : '#f59e0b';
+        $accentSoft = $errorCount > 0 ? 'rgba(244,63,94,.12)' : 'rgba(245,158,11,.12)';
+        $accentLight = $errorCount > 0 ? '#fda4af' : '#fcd34d';
 
         $issues = [];
-        foreach ((array) ($report['issues'] ?? []) as $issue) {
+        foreach ($reportIssues as $issue) {
             $sev = strtolower((string) ($issue['severity'] ?? 'error'));
             $rawFile = str_replace('\\', '/', (string) ($issue['file'] ?? ''));
             $line = (int) ($issue['line'] ?? 0);
@@ -105,14 +142,33 @@ class CompilerOverlay
             ];
         }
 
-        $title = $errorCount === 1
-            ? 'Spark caught 1 compile error'
-            : ($errorCount > 1
-                ? "Spark caught {$errorCount} compile errors"
-                : "Spark found {$warningCount} warning(s)");
-        $subtitle = $warningCount > 0 && $errorCount > 0
-            ? "Plus {$warningCount} warning(s). Run php ace compile to verify after fixing."
-            : 'Fix the issue(s) below and re-run php ace compile (or compile:watch).';
+        if ($issues === [] && ($errorCount > 0 || $warningCount > 0)) {
+            $count = $errorCount + $warningCount;
+            $issues[] = [
+                'severity' => $errorCount > 0 ? 'error' : 'warning',
+                'category' => 'report',
+                'location' => 'No source location available',
+                'vscodeUrl' => '',
+                'copyText' => 'Compiler report has no diagnostic details. Run php ace compile --fresh to regenerate the report.',
+                'message' => 'The compiler report lists ' . self::formatIssueCount($count, 'diagnostic') . ', but does not contain issue details.',
+                'hint' => 'Run php ace compile --fresh to regenerate the report with current source locations and messages.',
+                'snippet' => [],
+            ];
+        }
+
+        if ($errorCount > 0 && $warningCount > 0) {
+            $title = 'Spark found ' . self::formatIssueCount($errorCount, 'compile error')
+                . ' and ' . self::formatIssueCount($warningCount, 'compiler warning');
+            $subtitle = 'Fix the errors first, review the warnings below, then run php ace compile to verify.';
+        } elseif ($errorCount > 0) {
+            $title = 'Spark caught ' . self::formatIssueCount($errorCount, 'compile error');
+            $subtitle = 'Review the error details below, fix them, then run php ace compile to verify.';
+        } else {
+            $title = 'Spark found ' . self::formatIssueCount($warningCount, 'compiler warning');
+            $subtitle = $warningCount === 1
+                ? 'This warning will not stop compilation, but may point to a bug or cleanup opportunity. Review the details below.'
+                : 'These warnings will not stop compilation, but may point to bugs or cleanup opportunities. Review the details below.';
+        }
 
         $payload = json_encode([
             'mascot' => $mascotHtml,
@@ -120,6 +176,10 @@ class CompilerOverlay
             'subtitle' => htmlspecialchars($subtitle, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
             'checkedAt' => htmlspecialchars($checkedAt, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
             'startHidden' => $startHidden,
+            'hasErrors' => $errorCount > 0,
+            'accent' => $accent,
+            'accentSoft' => $accentSoft,
+            'accentLight' => $accentLight,
             'issues' => $issues,
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
 
@@ -136,24 +196,24 @@ class CompilerOverlay
     ':host { all: initial; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }',
     '.ace-co-backdrop { pointer-events: auto; position: fixed; inset: 0; background: rgba(2,6,23,.72); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 20px; }',
     '.ace-co-backdrop.is-hidden { display: none; }',
-    '.ace-co-dialog { width: min(760px, 100%); max-height: 82vh; background: #0f172a; color: #f8fafc; border: 1px solid rgba(244,63,94,.45); border-radius: 18px; box-shadow: 0 28px 80px rgba(0,0,0,.6); display: flex; flex-direction: column; overflow: hidden; }',
-    '.ace-co-head { display: flex; align-items: center; gap: 14px; padding: 16px 20px; background: rgba(244,63,94,.12); border-bottom: 1px solid rgba(244,63,94,.25); }',
-    '.ace-co-title { margin: 0; font-size: 18px; font-weight: 800; color: #fda4af; }',
+    '.ace-co-dialog { width: min(760px, 100%); max-height: 82vh; background: #0f172a; color: #f8fafc; border: 1px solid ' + data.accent + '73; border-radius: 18px; box-shadow: 0 28px 80px rgba(0,0,0,.6); display: flex; flex-direction: column; overflow: hidden; }',
+    '.ace-co-head { display: flex; align-items: center; gap: 14px; padding: 16px 20px; background: ' + data.accentSoft + '; border-bottom: 1px solid ' + data.accent + '40; }',
+    '.ace-co-title { margin: 0; font-size: 18px; font-weight: 800; color: ' + data.accentLight + '; }',
     '.ace-co-sub { margin: 3px 0 0; font-size: 12.5px; color: #cbd5e1; }',
     '.ace-co-close { margin-left: auto; border: 0; background: rgba(148,163,184,.16); color: #f8fafc; border-radius: 9px; padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }',
-    '.ace-co-close:hover { background: rgba(244,63,94,.3); }',
+    '.ace-co-close:hover { background: ' + data.accentSoft + '; }',
     '.ace-co-body { padding: 14px 20px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }',
-    '.ace-co-item { background: #0b1220; border: 1px solid rgba(148,163,184,.18); border-left: 3px solid #f43f5e; border-radius: 10px; padding: 10px 12px; }',
+    '.ace-co-item { background: #0b1220; border: 1px solid rgba(148,163,184,.18); border-left: 3px solid ' + data.accent + '; border-radius: 10px; padding: 10px 12px; }',
     '.ace-co-item.is-warning { border-left-color: #f59e0b; }',
     '.ace-co-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; font-size: 11px; }',
-    '.ace-co-badge { padding: 1px 7px; border-radius: 999px; font-weight: 700; font-size: 10px; text-transform: uppercase; background: rgba(244,63,94,.2); color: #fda4af; }',
+    '.ace-co-badge { padding: 1px 7px; border-radius: 999px; font-weight: 700; font-size: 10px; text-transform: uppercase; background: ' + data.accentSoft + '; color: ' + data.accentLight + '; }',
     '.ace-co-item.is-warning .ace-co-badge { background: rgba(245,158,11,.2); color: #fcd34d; }',
     '.ace-co-cat { color: #94a3b8; font-weight: 600; }',
     '.ace-co-loc { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #e2e8f0; }',
     '.ace-co-msg { font-size: 13px; color: #f8fafc; line-height: 1.45; }',
     '.ace-co-code { margin-top: 8px; background: #020617; border: 1px solid rgba(148,163,184,.18); border-radius: 8px; padding: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; overflow-x: auto; }',
     '.ace-co-line { display: flex; gap: 10px; padding: 1px 10px; white-space: pre; color: #94a3b8; }',
-    '.ace-co-line.is-focus { background: rgba(244,63,94,.2); color: #fff1f2; border-left: 2px solid #f43f5e; padding-left: 8px; }',
+    '.ace-co-line.is-focus { background: ' + data.accentSoft + '; color: #fff1f2; border-left: 2px solid ' + data.accent + '; padding-left: 8px; }',
     '.ace-co-item.is-warning .ace-co-line.is-focus { background: rgba(245,158,11,.18); color: #fef3c7; border-left-color: #f59e0b; }',
     '.ace-co-num { min-width: 28px; text-align: right; color: #64748b; user-select: none; }',
     '.ace-co-hint { margin-top: 7px; font-size: 11.5px; color: #38bdf8; }',
@@ -163,22 +223,23 @@ class CompilerOverlay
     '.ace-co-foot { padding: 10px 20px; border-top: 1px solid rgba(148,163,184,.15); font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }',
     '.ace-mascot-stage { width: 78px; height: 82px; flex: 0 0 auto; }',
     '.ace-mascot { all: unset; display: block; width: 78px; height: 82px; }',
-    '.ace-mascot-svg { width: 78px; height: 82px; color: #f43f5e; }',
+    '.ace-mascot-svg { width: 78px; height: 82px; color: ' + data.accent + '; }',
     '.am-grad-a { stop-color: #334155; }',
-    '.am-grad-b { stop-color: #f43f5e; }',
+    '.am-grad-b { stop-color: ' + data.accent + '; }',
     '.am-shadow { fill: rgba(2,6,23,.4); }',
-    '.am-ear { fill: #1e293b; stroke: #f43f5e; stroke-width: 2; }',
+    '.am-ear { fill: #1e293b; stroke: ' + data.accent + '; stroke-width: 2; }',
     '.am-body-highlight { fill: rgba(255,255,255,.16); }',
     '.am-body-outline { fill: none; stroke: rgba(255,255,255,.22); stroke-width: 2; }',
-    '.am-screen-outline { fill: none; stroke: rgba(244,63,94,.4); stroke-width: 1.5; }',
+    '.am-screen-outline { fill: none; stroke: ' + data.accent + '66; stroke-width: 1.5; }',
     '.am-antenna-core { fill: #fff; }',
     '.am-eye-white { fill: #f8fafc; }',
     '.am-eyelid { fill: #0f172a; opacity: 0; }',
-    '.am-cheek { fill: #f43f5e; opacity: .28; }',
+    '.am-cheek { fill: ' + data.accent + '; opacity: .28; }',
     '.am-brows, .am-mouth, .am-lock-panel, .am-zzz { display: none; fill: none; stroke: #f8fafc; stroke-width: 3; stroke-linecap: round; }',
-    '.am-mouth-frown, .am-brows-sad { display: block; }',
-    '.am-bolt path { fill: #f43f5e; }',
-    '.am-sparks path, .am-sparks circle { stroke: #f43f5e; fill: #f43f5e; stroke-width: 2.5; opacity: .75; }'
+    '.am-mouth-frown, .am-brows-sad { display: ' + (data.hasErrors ? 'block' : 'none') + '; }',
+    '.am-mouth-flat, .am-brows-worried { display: ' + (data.hasErrors ? 'none' : 'block') + '; }',
+    '.am-bolt path { fill: ' + data.accent + '; }',
+    '.am-sparks path, .am-sparks circle { stroke: ' + data.accent + '; fill: ' + data.accent + '; stroke-width: 2.5; opacity: .75; }'
   ].join('\\n');
 
   var itemsHtml = (data.issues || []).map(function (it, idx) {
@@ -210,7 +271,7 @@ class CompilerOverlay
   backdrop.setAttribute('role', 'dialog');
   backdrop.setAttribute('aria-modal', 'true');
   backdrop.innerHTML =
-    '<div class="ace-co-dialog">' +
+    '<div class="ace-co-dialog' + (data.hasErrors ? ' has-errors' : ' has-warnings') + '">' +
       '<div class="ace-co-head">' +
         data.mascot +
         '<div><h2 class="ace-co-title">' + data.title + '</h2><p class="ace-co-sub">' + data.subtitle + '</p></div>' +
@@ -255,8 +316,13 @@ class CompilerOverlay
 HTML;
     }
 
+    private static function formatIssueCount(int $count, string $label): string
+    {
+        return $count . ' ' . $label . ($count === 1 ? '' : 's');
+    }
+
     /**
-     * Convenience helper to load the latest report and return the overlay HTML if errors exist.
+     * Convenience helper to load the latest compiler report.
      */
     public static function fromReport(?string $rootDir = null): ?array
     {
