@@ -81,6 +81,21 @@ class ViewEngineTest extends TestCase
         return $app;
     }
 
+    public function test_top_level_render_duration_accumulates_and_can_be_reset(): void
+    {
+        $this->viewFile('timed', '<?php usleep(1000); ?>Rendered');
+
+        $this->assertSame('Rendered', $this->view->render('timed'));
+        $firstDuration = $this->view->getRenderDurationMs();
+        $this->assertGreaterThan(0.0, $firstDuration);
+
+        $this->view->render('timed');
+        $this->assertGreaterThanOrEqual($firstDuration, $this->view->getRenderDurationMs());
+
+        $this->view->resetRenderDuration();
+        $this->assertSame(0.0, $this->view->getRenderDurationMs());
+    }
+
     // =========================================================================
     // Echoes, comments & raw regions
     // =========================================================================

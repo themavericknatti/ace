@@ -23,6 +23,7 @@ class View
     private array $renderedOnce = [];
     private array $loops = [];
     private int $renderDepth = 0;
+    private float $renderDurationMs = 0.0;
 
     private array $resolvedViews = [];
     private array $compiledViews = [];
@@ -171,6 +172,7 @@ class View
     public function render(string $view, array $params = []): string
     {
         $isTopLevel = $this->renderDepth === 0;
+        $renderStartedAt = $isTopLevel ? hrtime(true) : 0;
 
         if ($isTopLevel) {
             $this->resetState();
@@ -190,6 +192,9 @@ class View
         try {
             return $this->renderView($view, $params);
         } finally {
+            if ($isTopLevel) {
+                $this->renderDurationMs += max(0, hrtime(true) - $renderStartedAt) / 1_000_000;
+            }
             $this->renderDepth--;
             $this->layout = $savedLayout;
             $this->currentSection = $savedSection;
@@ -198,6 +203,16 @@ class View
                 $this->resetState();
             }
         }
+    }
+
+    public function getRenderDurationMs(): float
+    {
+        return round($this->renderDurationMs, 2);
+    }
+
+    public function resetRenderDuration(): void
+    {
+        $this->renderDurationMs = 0.0;
     }
 
     private function renderView(string $view, array $params): string

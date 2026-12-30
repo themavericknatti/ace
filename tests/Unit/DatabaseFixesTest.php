@@ -109,4 +109,33 @@ class DatabaseFixesTest extends TestCase
         $this->assertSame(['index' => 1], $array['meta']);
         $this->assertTrue($array['active']);
     }
+
+    public function test_query_diagnostics_measure_execution_and_redact_bound_values(): void
+    {
+        $db = $this->app->db;
+        $db->resetQueryCount();
+        $statement = $db->prepare('SELECT :value AS result');
+
+        $this->assertSame(0, $db->getQueryCount());
+        $statement->execute(['value' => 'private-token']);
+
+        $this->assertSame(1, $db->getQueryCount());
+        $queries = $db->getQueryLog();
+        $this->assertCount(1, $queries);
+        $this->assertGreaterThanOrEqual(0, $queries[0]['duration_ms']);
+        $this->assertStringNotContainsString('private-token', $queries[0]['sql']);
+        $this->assertStringContainsString(':value', $queries[0]['sql']);
+    }
+
+    public function test_sqlite_statement_tracking_is_available_even_with_a_persistent_setting(): void
+    {
+        $db = new \Ace\Database([
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'persistent' => true,
+        ]);
+
+        $this->assertTrue($db->isQueryTrackingEnabled());
+        $this->assertSame(1, (int) $db->pdo->query('SELECT 1')->fetchColumn());
+    }
 }

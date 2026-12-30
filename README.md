@@ -26,7 +26,7 @@
 - 🔁 **API Idempotency Manager**: Mutation deduplication and duplicate-request protection for modern API backends.
 - 🛣️ **API Routing & Testing**: Explicit route/model binding, configurable API pagination limits, and an in-process HTTP test client that runs the normal middleware pipeline.
 - 📊 **Reporting-Ready QueryBuilder**: `groupBy`, `having`, aggregates, `pluck`, atomic increments, row-level locking, `whereHas`/`withCount`, subqueries/joins, `chunkById`/`cursor`/`lazy`, and full-table mutation protection.
-- 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, production config caching, and Spark route/middleware timing insights in development.
+- 📝 **Enterprise Observability**: Structured JSON logging, request correlation IDs (`X-Request-Id`), health checks, production config caching, and development-only Spark request waterfalls, real cache hit/miss counts, redacted slow-query diagnostics, browser errors/API statuses, recent-request comparisons, and live reload.
 - ⚡ **Application Cache**: Dependency-free file cache with TTL, `remember()`, atomic writes, increment support, tag-based invalidation (`Cache::tags()`), bounded self-cleaning (`Cache::prune()`), and drop-in **Redis** switch (`CACHE_DRIVER=redis`).
 - 🏎️ **Built-In Performance Defaults**: Persistent PDO connections, prepared statement caching, cross-request schema cache, `Model::insertMany()`, lean `getArrays()`/`raw()` reads, default timestamp skipping (`->withTimestamps()` to opt in), `DB_LAZY`, smart web/API `Session`, and `HealthCheck::opcacheStatus()`.
 - 🔍 **Framework Compiler & Dev Overlay**: Fast incremental analyzer (`php ace compile`, `--wait`, `--prod`, `compile:watch`) checking syntax, PSR-4, routes, views, models, unused/undefined variables, unreachable code, duplicate keys, and security — paired with isolated Shadow DOM **Compiler Overlay** and **Speed Tracker** widgets featuring **Spark**.
@@ -347,7 +347,7 @@ $response->assertStatus(201)
     ->assertJsonPath('data.title', 'A Framework Guide');
 ```
 
-In development HTML pages, Spark Page Insights can also show the matched route, middleware stack, and route phase timings. See [GUIDE.md](GUIDE.md) for custom resolvers, test-client methods/assertions, and pagination configuration details.
+In development HTML pages, Spark Page Insights shows route and middleware timings, template-render time, cache hits/misses, redacted slow SQL, and browser errors/API response statuses. Recent route timings are kept locally in the browser, and a fingerprint-only development endpoint can reload changed project files. Persistent PDO connections are respected when explicitly configured; query timing is unavailable for those handles. See [GUIDE.md](GUIDE.md) for privacy details, switches, custom resolvers, test-client methods/assertions, and pagination configuration.
 
 ---
 

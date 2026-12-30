@@ -634,6 +634,7 @@ class Router
             'name' => $this->autoRouteNameForPath($path),
             'parameters' => array_keys($params),
             'middleware' => $this->describeRouteMiddlewares($middleware),
+            'middleware_timings' => [],
             'timings' => [
                 'resolution_ms' => $this->elapsedMilliseconds($this->resolveStartedAt),
             ],
@@ -949,17 +950,28 @@ class Router
         $middlewares = $this->routeMiddlewares[$key] ?? [];
 
         foreach ($middlewares as $mw) {
-            if (is_string($mw)) {
-                $instance = Application::$app->container->resolve($mw);
-                if ($instance instanceof Middleware) {
-                    $instance->execute('');
-                } elseif (is_callable($instance)) {
-                    $instance($this->request, $this->response);
+            $startedAt = hrtime(true);
+            $name = is_string($mw)
+                ? $mw
+                : (is_object($mw) ? get_class($mw) : (is_array($mw) ? 'Callable middleware' : 'Middleware'));
+            try {
+                if (is_string($mw)) {
+                    $instance = Application::$app->container->resolve($mw);
+                    if ($instance instanceof Middleware) {
+                        $instance->execute('');
+                    } elseif (is_callable($instance)) {
+                        $instance($this->request, $this->response);
+                    }
+                } elseif ($mw instanceof Middleware) {
+                    $mw->execute('');
+                } elseif (is_callable($mw)) {
+                    $mw($this->request, $this->response);
                 }
-            } elseif ($mw instanceof Middleware) {
-                $mw->execute('');
-            } elseif (is_callable($mw)) {
-                $mw($this->request, $this->response);
+            } finally {
+                $this->flightRecord['middleware_timings'][] = [
+                    'name' => $name,
+                    'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                ];
             }
         }
     }

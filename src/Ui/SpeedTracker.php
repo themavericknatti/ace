@@ -107,6 +107,7 @@ class SpeedTracker
                 'severity' => htmlspecialchars($severity, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'category' => htmlspecialchars(strtoupper((string) ($issue['category'] ?? 'check')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'location' => htmlspecialchars($location !== '' ? $location : 'Source location unavailable', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                'source_uri' => htmlspecialchars(self::sourceUri($file, $line, (string) ($details['project_root'] ?? '')) ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'message' => htmlspecialchars(trim((string) ($issue['message'] ?? 'No diagnostic message was provided.')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
                 'hint' => htmlspecialchars(trim((string) ($issue['hint'] ?? '')), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
             ];
@@ -114,6 +115,9 @@ class SpeedTracker
         $dbQueries = isset($details['db_queries']) ? (int) $details['db_queries'] : null;
         $cacheHits = isset($details['cache_hits']) ? (int) $details['cache_hits'] : null;
         $cacheMisses = isset($details['cache_misses']) ? (int) $details['cache_misses'] : null;
+        $queryTrackingEnabled = (bool) ($details['query_tracking_enabled'] ?? true);
+        $requestTimings = array_filter((array) ($details['request_timings'] ?? []), 'is_numeric');
+        $queries = array_values(array_filter((array) ($details['queries'] ?? []), 'is_array'));
 
         if ($compileErrors > 0) {
             $mood = 'error';
@@ -168,6 +172,7 @@ class SpeedTracker
         $routeInfo = (string) ($details['route'] ?? '');
         $routeFlight = (array) ($details['route_flight'] ?? []);
         $routeTimings = (array) ($routeFlight['timings'] ?? []);
+        $routeMiddlewareTimings = array_values(array_filter((array) ($routeFlight['middleware_timings'] ?? []), 'is_array'));
         $routeMiddleware = array_values(array_filter((array) ($routeFlight['middleware'] ?? []), 'is_string'));
         $soundEnabled = filter_var($details['sound'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
@@ -240,6 +245,44 @@ class SpeedTracker
             $tips
         );
 
+        $timeline = [];
+        foreach ($requestTimings as $name => $duration) {
+            $timeline[] = ['label' => (string) $name, 'duration_ms' => (float) $duration];
+        }
+        foreach ([
+            'resolution_ms' => 'Route match',
+            'binding_ms' => 'Route binding',
+            'middleware_ms' => 'Route middleware',
+            'handler_ms' => 'Route handler',
+        ] as $key => $label) {
+            if (isset($routeTimings[$key])) {
+                $timeline[] = ['label' => $label, 'duration_ms' => (float) $routeTimings[$key]];
+            }
+        }
+        foreach ($routeMiddlewareTimings as $middlewareTiming) {
+            if (isset($middlewareTiming['name'], $middlewareTiming['duration_ms'])) {
+                $timeline[] = [
+                    'label' => 'Middleware: ' . (string) $middlewareTiming['name'],
+                    'duration_ms' => (float) $middlewareTiming['duration_ms'],
+                ];
+            }
+        }
+        $timeline = array_slice($timeline, 0, 20);
+
+        $slowQueries = [];
+        foreach ($queries as $query) {
+            $duration = (float) ($query['duration_ms'] ?? 0);
+            if ($duration >= 100) {
+                $slowQueries[] = [
+                    'sql' => (string) ($query['sql'] ?? 'Query text unavailable'),
+                    'duration_ms' => $duration,
+                    'success' => (bool) ($query['success'] ?? true),
+                ];
+            }
+        }
+        usort($slowQueries, static fn(array $a, array $b): int => $b['duration_ms'] <=> $a['duration_ms']);
+        $slowQueries = array_slice($slowQueries, 0, 5);
+
         $compilerIssueCount = count($rawCompileIssues);
 
         $badges = [];
@@ -247,8 +290,11 @@ class SpeedTracker
             $badges[] = "DB: {$dbQueries}q";
         }
         if ($cacheHits !== null || $cacheMisses !== null) {
-            $badges[] = 'Cache: ' . ($cacheHits ?? 0) . 'h';
+            $badges[] = 'Cache: ' . ($cacheHits ?? 0) . 'h/' . ($cacheMisses ?? 0) . 'm';
         }
+
+        $liveReload = (bool) ($details['live_reload'] ?? false);
+        $liveFingerprint = (string) ($details['live_fingerprint'] ?? '');
 
         $payload = json_encode([
             'mascot' => $mascotHtml,
@@ -267,6 +313,15 @@ class SpeedTracker
             'compileWarnings' => $compileWarnings,
             'compileIssues' => $compileIssues,
             'compilerIssueCount' => $compilerIssueCount,
+            'timeline' => $timeline,
+            'slowQueries' => $slowQueries,
+            'cacheStats' => ['hits' => $cacheHits ?? 0, 'misses' => $cacheMisses ?? 0],
+            'queryTrackingEnabled' => $queryTrackingEnabled,
+            'routeKey' => $routeInfo,
+            'msValue' => round($ms, 2),
+            'status' => (int) ($details['status'] ?? 200),
+            'liveReload' => $liveReload,
+            'liveFingerprint' => $liveFingerprint,
             'badges' => $badges,
             'rows' => $escapedRows,
             'tips' => $escapedTips,
@@ -356,7 +411,7 @@ class SpeedTracker
     '.ace-st-mini-dot { width: 8px; height: 8px; border-radius: 50%; background: ' + data.accent + '; box-shadow: 0 0 8px ' + data.accent + '; }',
     '.ace-st-wrap.is-mini .ace-st-row { display: none; }',
     '.ace-st-wrap.is-mini .ace-st-mini { display: inline-flex; }',
-    '.ace-st-panel { display: none; width: 300px; background: var(--st-panel-bg); color: var(--st-fg); border: 1px solid ' + data.accent + '66; border-radius: 14px; padding: 12px 14px; box-shadow: 0 18px 40px var(--st-shadow), 0 0 0 1px ' + data.accentSoft + '; }',
+    '.ace-st-panel { display: none; width: min(370px, calc(100vw - 28px)); max-height: min(72vh, 680px); overflow: auto; background: var(--st-panel-bg); color: var(--st-fg); border: 1px solid ' + data.accent + '66; border-radius: 14px; padding: 12px 14px; box-shadow: 0 18px 40px var(--st-shadow), 0 0 0 1px ' + data.accentSoft + '; }',
     '.ace-st-panel.is-open { display: block; animation: ace-st-in .2s ease both; }',
     '.ace-st-panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--st-border); }',
     '.ace-st-panel-title { font-size: 12px; font-weight: 700; color: ' + data.accent + '; letter-spacing: .02em; text-transform: uppercase; }',
@@ -380,7 +435,18 @@ class SpeedTracker
     '.ace-st-diag-message, .ace-st-diag-fix { margin-top: 4px; font-size: 10.5px; line-height: 1.35; color: var(--st-fg); overflow-wrap: anywhere; }',
     '.ace-st-diag-fix { color: var(--st-muted); }',
     '.ace-st-diag-empty { font-size: 10.5px; line-height: 1.4; color: var(--st-muted); }',
+    '.ace-st-diag-location a { color: ' + data.accent + '; text-decoration: underline; text-underline-offset: 2px; }',
     '.ace-st-diag-open { margin-top: 6px; border: 0; padding: 0; background: transparent; color: ' + data.accent + '; font-size: 10px; font-weight: 700; cursor: pointer; }',
+    '.ace-st-section { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--st-border); }',
+    '.ace-st-section-title { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 10px; font-weight: 800; color: var(--st-fg); text-transform: uppercase; letter-spacing: .04em; }',
+    '.ace-st-timeline-row { display: grid; grid-template-columns: minmax(75px, 1fr) 1.5fr auto; align-items: center; gap: 7px; margin: 4px 0; font-size: 10px; }',
+    '.ace-st-timeline-label { color: var(--st-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.ace-st-timeline-track { height: 5px; border-radius: 5px; background: rgba(148,163,184,.16); overflow: hidden; }',
+    '.ace-st-timeline-bar { height: 100%; background: ' + data.accent + '; border-radius: inherit; }',
+    '.ace-st-timeline-value { color: var(--st-fg); font-variant-numeric: tabular-nums; }',
+    '.ace-st-diagnostic-list { display: grid; gap: 4px; max-height: 120px; overflow: auto; }',
+    '.ace-st-diagnostic-item { padding: 5px 7px; border: 1px solid var(--st-border); border-radius: 7px; color: var(--st-fg); font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }',
+    '.ace-st-diagnostic-item small { color: var(--st-muted); display: block; margin-top: 2px; }',
     '.ace-st-card { position: relative; background: var(--st-bg); color: var(--st-fg); border: 1px solid ' + data.accent + '66; border-radius: 14px; padding: 9px 30px 9px 12px; box-shadow: 0 12px 32px var(--st-shadow), 0 0 0 1px ' + data.accentSoft + '; min-width: 178px; max-width: 290px; cursor: grab; user-select: none; }',
     '.ace-st-card:active { cursor: grabbing; }',
     '.ace-st-msg { font-size: 13px; font-weight: 700; color: ' + data.accent + '; letter-spacing: -.01em; line-height: 1.25; }',
@@ -451,8 +517,11 @@ class SpeedTracker
     if (data.compileErrors > 0) diagnosticSummary.push(data.compileErrors + ' error' + (data.compileErrors === 1 ? '' : 's'));
     if (data.compileWarnings > 0) diagnosticSummary.push(data.compileWarnings + ' warning' + (data.compileWarnings === 1 ? '' : 's'));
     var diagnosticItemsHtml = (data.compileIssues || []).map(function (issue) {
+      var sourceLocation = issue.source_uri
+        ? '<a href="' + issue.source_uri + '" target="_blank" rel="noopener noreferrer" title="Open source in VS Code">' + issue.location + '</a>'
+        : issue.location;
       return '<article class="ace-st-diag is-' + issue.severity + '">' +
-        '<div class="ace-st-diag-meta"><span class="ace-st-diag-severity">' + issue.severity + '</span><span>' + issue.category + '</span><span class="ace-st-diag-location">' + issue.location + '</span></div>' +
+        '<div class="ace-st-diag-meta"><span class="ace-st-diag-severity">' + issue.severity + '</span><span>' + issue.category + '</span><span class="ace-st-diag-location">' + sourceLocation + '</span></div>' +
         '<div class="ace-st-diag-message">' + issue.message + '</div>' +
         (issue.hint ? '<div class="ace-st-diag-fix"><strong>Suggested fix:</strong> ' + issue.hint + '</div>' : '') +
       '</article>';
@@ -500,8 +569,13 @@ class SpeedTracker
       '</div>' +
       '<div class="ace-st-grid">' + rowsHtml + '</div>' +
       compilerDiagnosticsHtml +
+      '<section class="ace-st-section"><div class="ace-st-section-title"><span>Request timeline</span><span>ms</span></div><div class="ace-st-diagnostic-list" data-ace-st-timeline></div></section>' +
+      '<section class="ace-st-section"><div class="ace-st-section-title"><span>Slow queries</span><span>100 ms+</span></div><div class="ace-st-diagnostic-list" data-ace-st-slow-queries></div></section>' +
+      '<section class="ace-st-section"><div class="ace-st-section-title"><span>Browser errors and API calls</span><span data-ace-st-browser-count>0</span></div><div class="ace-st-diagnostic-list" data-ace-st-browser-events></div></section>' +
+      '<section class="ace-st-section"><div class="ace-st-section-title"><span>Recent requests</span><span>last 12</span></div><div class="ace-st-diagnostic-list" data-ace-st-history></div></section>' +
       '<div class="ace-st-actions">' +
         (data.requestId ? '<button type="button" class="ace-st-act" data-ace-st-copy-id>Copy Req ID</button>' : '') +
+        '<button type="button" class="ace-st-act" data-ace-st-copy-report>Copy diagnostic report</button>' +
         '<button type="button" class="ace-st-act" data-ace-st-theme-toggle>Theme</button>' +
         '<button type="button" class="ace-st-act" data-ace-st-mini-toggle>Mini Mode</button>' +
         '<button type="button" class="ace-st-act" data-ace-st-hide-session>Hide Session</button>' +
@@ -527,6 +601,169 @@ class SpeedTracker
   var panelClose = wrap.querySelector('[data-ace-st-panel-close]');
   var dismissBtn = wrap.querySelector('[data-ace-st-dismiss]');
   var dragCard = wrap.querySelector('[data-ace-st-drag]');
+  var timelineTarget = wrap.querySelector('[data-ace-st-timeline]');
+  var slowQueriesTarget = wrap.querySelector('[data-ace-st-slow-queries]');
+  var browserTarget = wrap.querySelector('[data-ace-st-browser-events]');
+  var browserCount = wrap.querySelector('[data-ace-st-browser-count]');
+  var historyTarget = wrap.querySelector('[data-ace-st-history]');
+
+  function diagnosticItem(target, text, secondary) {
+    if (!target) return;
+    var item = document.createElement('div');
+    item.className = 'ace-st-diagnostic-item';
+    item.textContent = text;
+    if (secondary) {
+      var small = document.createElement('small');
+      small.textContent = secondary;
+      item.appendChild(small);
+    }
+    target.appendChild(item);
+  }
+
+  function renderTimeline() {
+    if (!timelineTarget) return;
+    var items = (data.timeline || []).slice(0, 20);
+    if (!items.length) {
+      diagnosticItem(timelineTarget, 'No route or middleware timings were recorded.');
+      return;
+    }
+    var max = Math.max.apply(null, items.map(function (item) { return Number(item.duration_ms) || 0; }).concat([1]));
+    items.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'ace-st-timeline-row';
+      var label = document.createElement('span');
+      label.className = 'ace-st-timeline-label';
+      label.textContent = item.label;
+      var track = document.createElement('span');
+      track.className = 'ace-st-timeline-track';
+      var bar = document.createElement('span');
+      bar.className = 'ace-st-timeline-bar';
+      bar.style.display = 'block';
+      bar.style.width = Math.max(2, Math.min(100, (Number(item.duration_ms) / max) * 100)) + '%';
+      track.appendChild(bar);
+      var value = document.createElement('span');
+      value.className = 'ace-st-timeline-value';
+      value.textContent = (Number(item.duration_ms) || 0).toFixed(2);
+      row.append(label, track, value);
+      timelineTarget.appendChild(row);
+    });
+  }
+
+  renderTimeline();
+  if (slowQueriesTarget) {
+    if (!(data.slowQueries || []).length) {
+      diagnosticItem(slowQueriesTarget, data.queryTrackingEnabled
+        ? 'No executed query exceeded 100 ms.'
+        : 'Query timing is unavailable while persistent PDO connections are enabled.');
+    } else {
+      data.slowQueries.forEach(function (query) {
+        diagnosticItem(slowQueriesTarget, query.sql, Number(query.duration_ms).toFixed(2) + ' ms' + (query.success ? '' : ' · failed'));
+      });
+    }
+  }
+
+  var browserEvents = [];
+  function safeMessage(value) {
+    return String(value || 'Details unavailable')
+      .replace(/https?:\/\/[^\s)]+/gi, '[url]')
+      .replace(/(token|password|secret|authorization)\s*[:=]\s*([^&\s]+)/gi, '$1=[redacted]')
+      .replace(/bearer\s+[^\s,]+/gi, 'Bearer [redacted]')
+      .slice(0, 180);
+  }
+  function safePath(value) {
+    try { return new URL(String(value || ''), window.location.href).pathname; } catch (e) { return 'unknown'; }
+  }
+  function recordBrowserEvent(kind, message) {
+    browserEvents.unshift({ kind: kind, message: safeMessage(message), at: new Date().toISOString() });
+    browserEvents = browserEvents.slice(0, 8);
+    if (browserCount) browserCount.textContent = String(browserEvents.length);
+    if (browserTarget) {
+      browserTarget.replaceChildren();
+      browserEvents.forEach(function (event) { diagnosticItem(browserTarget, event.kind + ': ' + event.message, event.at); });
+    }
+  }
+
+  window.addEventListener('error', function (event) {
+    var source = event.filename ? ' · ' + safePath(event.filename) + ':' + (event.lineno || 0) : '';
+    recordBrowserEvent('JavaScript error', (event.message || 'Script error') + source);
+  });
+  window.addEventListener('unhandledrejection', function (event) {
+    var reason = event.reason && event.reason.message ? event.reason.message : event.reason;
+    recordBrowserEvent('Unhandled promise', reason || 'Promise rejected');
+  });
+
+  if (typeof window.fetch === 'function') {
+    var originalFetch = window.fetch;
+    window.fetch = function (input, options) {
+      var requestUrl = input && input.url ? input.url : input;
+      var requestPath = safePath(requestUrl);
+      var method = String((options && options.method) || (input && input.method) || 'GET').toUpperCase();
+      var startedAt = performance.now();
+      return originalFetch.apply(this, arguments).then(function (response) {
+        if (requestPath.indexOf('/api/') === 0 || response.status >= 400) {
+          recordBrowserEvent('Fetch ' + method, requestPath + ' · HTTP ' + response.status + ' · ' + (performance.now() - startedAt).toFixed(1) + ' ms');
+        }
+        return response;
+      }, function () {
+        recordBrowserEvent('Fetch ' + method, requestPath + ' · network failure');
+        throw arguments[0];
+      });
+    };
+  }
+
+  if (window.XMLHttpRequest) {
+    var originalXhrOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this._aceRequestMethod = String(method || 'GET').toUpperCase();
+      this._aceRequestPath = safePath(url);
+      return originalXhrOpen.apply(this, arguments);
+    };
+    var originalXhrSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function () {
+      var xhr = this;
+      var startedAt = performance.now();
+      xhr.addEventListener('loadend', function () {
+        if ((xhr._aceRequestPath || '') === '/api' || (xhr._aceRequestPath || '').indexOf('/api/') === 0 || xhr.status === 0 || xhr.status >= 400) {
+          recordBrowserEvent('XHR ' + (xhr._aceRequestMethod || 'GET'), (xhr._aceRequestPath || 'unknown') + ' · HTTP ' + xhr.status + ' · ' + (performance.now() - startedAt).toFixed(1) + ' ms');
+        }
+      }, { once: true });
+      return originalXhrSend.apply(this, arguments);
+    };
+  }
+
+  if (historyTarget && data.routeKey) {
+    var requestHistory = [];
+    try {
+      var savedHistory = JSON.parse(getStore('ace_st_recent_requests', '[]'));
+      if (Array.isArray(savedHistory)) requestHistory = savedHistory.filter(function (item) { return item && typeof item.route === 'string' && Number.isFinite(Number(item.ms)); });
+    } catch (e) {}
+    var previous = requestHistory.find(function (item) { return item.route === data.routeKey; });
+    requestHistory.unshift({ route: data.routeKey, ms: data.msValue, at: Date.now() });
+    requestHistory = requestHistory.slice(0, 12);
+    setStore('ace_st_recent_requests', JSON.stringify(requestHistory));
+    var comparison = previous
+      ? ' · previous: ' + Number(previous.ms).toFixed(2) + ' ms · change: ' + (Number(data.msValue) - Number(previous.ms) >= 0 ? '+' : '') + (Number(data.msValue) - Number(previous.ms)).toFixed(2) + ' ms'
+      : ' · first recorded request';
+    diagnosticItem(historyTarget, data.routeKey, 'This request: ' + Number(data.msValue).toFixed(2) + ' ms' + comparison);
+    requestHistory.slice(1, 5).forEach(function (item) {
+      diagnosticItem(historyTarget, item.route, Number(item.ms).toFixed(2) + ' ms');
+    });
+  } else {
+    diagnosticItem(historyTarget, 'Recent requests are recorded after a route is matched.');
+  }
+
+  if (data.liveReload && data.liveFingerprint && typeof window.fetch === 'function') {
+    var currentFingerprint = data.liveFingerprint;
+    window.setInterval(function () {
+      if (document.hidden) return;
+      window.fetch('/.ace/live-reload', { cache: 'no-store', headers: { 'Accept': 'application/json' } })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (result) {
+          if (result && result.fingerprint && result.fingerprint !== currentFingerprint) window.location.reload();
+        })
+        .catch(function () {});
+    }, 2200);
+  }
 
   function togglePanel(force) {
     if (!panel) return;
@@ -571,6 +808,32 @@ class SpeedTracker
       navigator.clipboard.writeText(data.requestId).then(function () {
         copyBtn.textContent = 'Copied!';
         setTimeout(function () { copyBtn.textContent = 'Copy Req ID'; }, 1200);
+      });
+    });
+  }
+  var copyReportBtn = wrap.querySelector('[data-ace-st-copy-report]');
+  if (copyReportBtn && navigator.clipboard) {
+    copyReportBtn.addEventListener('click', function () {
+      var report = {
+        request_id: data.requestId,
+        route: data.routeKey || data.method + ' ' + safePath(data.path),
+        method: data.method,
+        path: safePath(data.path),
+        status: data.status,
+        response_ms: data.msValue,
+        memory: data.memory,
+        cache: data.cacheStats,
+        timeline: data.timeline || [],
+        slow_queries: data.slowQueries || [],
+        compiler: { errors: data.compileErrors, warnings: data.compileWarnings },
+        browser_events: browserEvents,
+        generated_at: new Date().toISOString()
+      };
+      navigator.clipboard.writeText(JSON.stringify(report, null, 2)).then(function () {
+        copyReportBtn.textContent = 'Report copied';
+        setTimeout(function () { copyReportBtn.textContent = 'Copy diagnostic report'; }, 1400);
+      }).catch(function () {
+        copyReportBtn.textContent = 'Copy unavailable';
       });
     });
   }
@@ -670,5 +933,30 @@ class SpeedTracker
   root.appendChild(wrap);
 })();</script>
 HTML;
+    }
+
+    private static function sourceUri(string $file, int $line, string $projectRoot): ?string
+    {
+        $root = realpath($projectRoot);
+        if ($root === false || $file === '') {
+            return null;
+        }
+
+        $candidate = preg_match('/^(?:[A-Za-z]:[\\\\\/]|\/)/', $file)
+            ? $file
+            : $root . DIRECTORY_SEPARATOR . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $file);
+        $resolved = realpath($candidate);
+        if ($resolved === false || !is_file($resolved)) {
+            return null;
+        }
+
+        $prefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if (strncasecmp($resolved, $prefix, strlen($prefix)) !== 0) {
+            return null;
+        }
+
+        $encodedPath = rawurlencode(str_replace('\\', '/', $resolved));
+        $encodedPath = str_replace(['%2F', '%3A'], ['/', ':'], $encodedPath);
+        return 'vscode://file/' . $encodedPath . ($line > 0 ? ':' . $line : '');
     }
 }

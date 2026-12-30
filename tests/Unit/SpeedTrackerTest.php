@@ -119,6 +119,36 @@ class SpeedTrackerTest extends TestCase
         $this->assertStringContainsString('ace_st_streak', $output);
     }
 
+    public function testRenderIncludes_development_diagnostics_tools_and_real_cache_counts(): void
+    {
+        $output = SpeedTracker::render(45.0, 'GET', '/home', null, [
+            'cache_hits' => 0,
+            'cache_misses' => 2,
+            'request_timings' => ['Firewall' => 0.15],
+            'queries' => [['sql' => 'SELECT * FROM books WHERE id = ?', 'duration_ms' => 125.4]],
+            'live_reload' => true,
+            'live_fingerprint' => 'abc123',
+            'project_root' => dirname(__DIR__, 2),
+            'compile_warnings' => 1,
+            'compile_issues' => [[
+                'severity' => 'warning',
+                'file' => __FILE__,
+                'line' => 10,
+                'message' => 'Test source link',
+            ]],
+        ]);
+
+        $this->assertStringContainsString('Cache: 0h/2m', $output);
+        $this->assertStringContainsString('Request timeline', $output);
+        $this->assertStringContainsString('Slow queries', $output);
+        $this->assertStringContainsString('Browser errors and API calls', $output);
+        $this->assertStringContainsString('Copy diagnostic report', $output);
+        $this->assertStringContainsString('Recent requests', $output);
+        $this->assertStringContainsString('vscode://file/', $output);
+        $this->assertStringContainsString('ace:open-compiler-overlay', $output);
+        $this->assertStringContainsString('/.ace/live-reload', $output);
+    }
+
     public function testRenderShowsCompilerWarningDetailsInSparkInsights(): void
     {
         $output = SpeedTracker::render(320.0, 'GET', '/home', null, [

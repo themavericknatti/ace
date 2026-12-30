@@ -14,6 +14,7 @@ class CacheTest extends TestCase
         $this->cacheDir = sys_get_temp_dir() . '/ace_cache_test_' . bin2hex(random_bytes(4));
         mkdir($this->cacheDir, 0755, true);
         Cache::setPath($this->cacheDir);
+        Cache::resetStats();
     }
 
     protected function tearDown(): void
@@ -55,6 +56,19 @@ class CacheTest extends TestCase
         $this->assertEquals('computed', $value1);
         $this->assertEquals('computed', $value2);
         $this->assertEquals(1, $calls);
+    }
+
+    public function test_stats_count_real_misses_and_hits_and_reset_independently_of_values(): void
+    {
+        $this->assertSame('fallback', Cache::get('first-read', 'fallback'));
+        $this->assertTrue(Cache::put('first-read', 'stored'));
+        $this->assertSame('stored', Cache::get('first-read'));
+
+        $this->assertSame(['hits' => 1, 'misses' => 1], Cache::getStats());
+
+        Cache::resetStats();
+        $this->assertSame('stored', Cache::get('first-read'));
+        $this->assertSame(['hits' => 1, 'misses' => 0], Cache::getStats());
     }
 
     public function test_increment_and_flush_leave_unrelated_files_alone(): void

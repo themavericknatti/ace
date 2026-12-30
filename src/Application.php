@@ -33,6 +33,7 @@ class Application
     private bool $errorHandlersRegistered = false;
     private int $startTime = 0;
     private ?int $testOutputBufferLevel = null;
+    private array $requestTimings = [];
 
     public function __construct(string $rootDir, array $config = [], bool $configLoaded = false)
     {
@@ -139,6 +140,14 @@ class Application
         $this->lazyDb = isset($this->dbConfig['lazy'])
             ? (bool) $this->dbConfig['lazy']
             : filter_var($_ENV['DB_LAZY'] ?? 'false', FILTER_VALIDATE_BOOLEAN);
+
+        $explicitPersistentSetting = !$configLoaded
+            && array_key_exists('persistent', (array) ($config['db'] ?? []));
+        if (!$configLoaded && $this->isDevelopmentEnvironment()
+            && !$explicitPersistentSetting
+            && !isset($_ENV['DB_PERSISTENT'])) {
+            $this->dbConfig['persistent'] = false;
+        }
 
         if (!$this->lazyDb && !empty($this->dbConfig['database'])) {
             $this->db = new Database($this->dbConfig);
@@ -415,6 +424,25 @@ class Application
     {
         ob_start();
         try {
+            Cache::resetStats();
+            $this->db?->resetQueryCount();
+            $this->requestTimings = [];
+            $this->view->resetRenderDuration();
+
+            if ($this->isDevelopmentEnvironment() && $this->liveReloadEnabled()
+                && $this->request->getPath() === '/.ace/live-reload'
+                && $this->request->method() === 'get') {
+                http_response_code(200);
+                if (!headers_sent()) {
+                    header('Content-Type: application/json; charset=utf-8');
+                    header('Cache-Control: no-store, max-age=0');
+                    header('X-Content-Type-Options: nosniff');
+                }
+                echo json_encode(['fingerprint' => $this->developmentFingerprint()], JSON_UNESCAPED_SLASHES);
+                ob_end_flush();
+                return;
+            }
+
             $security = (array) ($this->config['security'] ?? []);
 
             // Check for maintenance mode
@@ -428,20 +456,20 @@ class Application
 
             // Run global middlewares (each can be disabled via config/security.php or .env)
             if (filter_var($security['firewall']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
-                (new \Ace\Middlewares\FirewallMiddleware())->execute('');
+                $this->measureRequestStage('Firewall', fn() => (new \Ace\Middlewares\FirewallMiddleware())->execute(''));
             }
             if (filter_var($security['security_headers']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
-                (new \Ace\Middlewares\SecurityHeadersMiddleware())->execute('');
+                $this->measureRequestStage('Security headers', fn() => (new \Ace\Middlewares\SecurityHeadersMiddleware())->execute(''));
             }
             $rateLimit = (array) ($security['rate_limit'] ?? []);
             if (filter_var($rateLimit['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
-                (new \Ace\Middlewares\RateLimitMiddleware(
+                $this->measureRequestStage('Rate limit', fn() => (new \Ace\Middlewares\RateLimitMiddleware(
                     (int) ($rateLimit['limit'] ?? 60),
                     (int) ($rateLimit['window'] ?? 60)
-                ))->execute('');
+                ))->execute(''));
             }
             if ($this->isApiRequest && filter_var($security['cors']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
-                (new \Ace\Middlewares\CorsMiddleware())->execute('');
+                $this->measureRequestStage('CORS', fn() => (new \Ace\Middlewares\CorsMiddleware())->execute(''));
             }
 
             // Skip CSRF verification for API routes (they use API key auth instead)
@@ -449,10 +477,13 @@ class Application
                 !$this->isApiRequest &&
                 filter_var($security['csrf']['enabled'] ?? true, FILTER_VALIDATE_BOOLEAN)
             ) {
-                (new \Ace\Middlewares\CsrfMiddleware())->execute('');
+                $this->measureRequestStage('CSRF', fn() => (new \Ace\Middlewares\CsrfMiddleware())->execute(''));
             }
 
             $result = $this->router->resolve();
+            if ($this->view->getRenderDurationMs() > 0) {
+                $this->requestTimings['View rendering'] = $this->view->getRenderDurationMs();
+            }
             if ($result instanceof JsonResponse) {
                 $this->response->setStatusCode($result->statusCode());
                 foreach ($result->headers() as $name => $value) {
@@ -505,6 +536,14 @@ class Application
                             'request_id' => $this->requestId,
                             'route' => $routeInfo,
                             'route_flight' => $routeFlight,
+                            'request_timings' => $this->requestTimings,
+                            'queries' => $this->db?->getQueryLog() ?? [],
+                            'query_tracking_enabled' => $this->db?->isQueryTrackingEnabled() ?? false,
+                            'project_root' => self::$ROOT_DIR,
+                            'live_reload' => $isDevEnv && $this->liveReloadEnabled(),
+                            'live_fingerprint' => $isDevEnv && $this->liveReloadEnabled()
+                                ? $this->developmentFingerprint()
+                                : '',
                             'compile_errors' => (int) ($compileReport['error_count'] ?? 0),
                             'compile_warnings' => (int) ($compileReport['warning_count'] ?? 0),
                             'compile_issues' => (array) ($compileReport['issues'] ?? []),
@@ -523,6 +562,61 @@ class Application
         } catch (\Throwable $e) {
             $this->handleException($e);
         }
+    }
+
+    private function measureRequestStage(string $name, callable $callback): mixed
+    {
+        $startedAt = hrtime(true);
+        try {
+            return $callback();
+        } finally {
+            $this->requestTimings[$name] = round(max(0, hrtime(true) - $startedAt) / 1_000_000, 2);
+        }
+    }
+
+    private function isDevelopmentEnvironment(): bool
+    {
+        return in_array(
+            strtolower((string) ($this->config['env'] ?? $_ENV['APP_ENV'] ?? 'production')),
+            ['local', 'development', 'dev'],
+            true
+        );
+    }
+
+    private function liveReloadEnabled(): bool
+    {
+        $devtools = (array) ($this->config['devtools'] ?? []);
+        return filter_var($devtools['live_reload'] ?? true, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    private function developmentFingerprint(): string
+    {
+        $root = rtrim(self::$ROOT_DIR, '/\\');
+        $files = [];
+        foreach (['app', 'config', 'routes', 'src', 'views', 'public/assets'] as $directory) {
+            $absoluteDirectory = $root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $directory);
+            if (!is_dir($absoluteDirectory)) {
+                continue;
+            }
+
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($absoluteDirectory, \FilesystemIterator::SKIP_DOTS)
+            );
+            foreach ($iterator as $file) {
+                if (!$file->isFile() || $file->isLink()) {
+                    continue;
+                }
+                $extension = strtolower($file->getExtension());
+                if (!in_array($extension, ['php', 'js', 'css', 'json', 'html'], true)) {
+                    continue;
+                }
+                $relative = str_replace('\\', '/', substr($file->getPathname(), strlen($root) + 1));
+                $files[$relative] = hash_file('sha256', $file->getPathname()) ?: '';
+            }
+        }
+
+        ksort($files);
+        return hash('sha256', json_encode($files, JSON_UNESCAPED_SLASHES) ?: '');
     }
 
     /**

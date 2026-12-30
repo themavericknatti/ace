@@ -16,6 +16,9 @@ class Database
     protected array $statementCache = [];
     protected int $statementCacheLimit = 128;
     protected int $queryCount = 0;
+    protected bool $queryTrackingEnabled = true;
+    /** @var array<int, array{sql: string, duration_ms: float, success: bool}> */
+    protected array $queryLog = [];
 
     /**
      * Persistent schema cache file path.
@@ -99,6 +102,7 @@ class Database
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             ]);
+            $this->trackStatements();
             return;
         }
 
@@ -120,6 +124,7 @@ class Database
                 PDO::ATTR_EMULATE_PREPARES => false,
                 PDO::ATTR_PERSISTENT => $persistent,
             ]);
+            $this->trackStatements($persistent);
             return;
         }
 
@@ -160,6 +165,17 @@ class Database
                 throw new Exception("Database Connection Failed: " . $e->getMessage(), 500);
             }
         }
+        $this->trackStatements($persistent);
+    }
+
+    private function trackStatements(bool $persistent = false): void
+    {
+        if ($persistent) {
+            $this->queryTrackingEnabled = false;
+            return;
+        }
+
+        $this->pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [TrackedPDOStatement::class, [$this]]);
     }
 
     /**
@@ -186,7 +202,6 @@ class Database
      */
     public function prepare(string $sql): \PDOStatement
     {
-        $this->queryCount++;
         if (isset($this->statementCache[$sql])) {
             return $this->statementCache[$sql];
         }
@@ -207,12 +222,45 @@ class Database
         return $this->queryCount;
     }
 
+    public function isQueryTrackingEnabled(): bool
+    {
+        return $this->queryTrackingEnabled;
+    }
+
+    /**
+     * Get a bounded list of executed queries with values redacted from SQL text.
+     *
+     * @return array<int, array{sql: string, duration_ms: float, success: bool}>
+     */
+    public function getQueryLog(): array
+    {
+        return $this->queryLog;
+    }
+
+    /** @internal Called by TrackedPDOStatement after each execute attempt. */
+    public function recordQuery(string $sql, float $durationMs, bool $success): void
+    {
+        $this->queryCount++;
+        $sql = preg_replace("/'(?:''|\\\\.|[^'])*'/", "'?'", $sql) ?? $sql;
+        $sql = preg_replace('/(?<![A-Za-z_])\d+(?:\.\d+)?(?![A-Za-z_])/', '?', $sql) ?? $sql;
+        $sql = preg_replace('/\s+/', ' ', trim($sql)) ?? trim($sql);
+        $this->queryLog[] = [
+            'sql' => substr($sql, 0, 240),
+            'duration_ms' => round(max(0.0, $durationMs), 2),
+            'success' => $success,
+        ];
+        if (count($this->queryLog) > 20) {
+            array_shift($this->queryLog);
+        }
+    }
+
     /**
      * Reset the per-request query counter.
      */
     public function resetQueryCount(): void
     {
         $this->queryCount = 0;
+        $this->queryLog = [];
     }
 
     /**

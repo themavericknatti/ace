@@ -3290,15 +3290,31 @@ php ace compile:watch --interval=1
 Both tools run **only in `local` / `development` / `dev` mode**, are skipped on API/CLI requests, and render inside isolated **Shadow DOM** roots (`:host { all: initial; }`) so they never affect your app's CSS or templates:
 
 - **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. Development HTML requests incrementally refresh the report against current source contents, so fixed or removed diagnostics disappear on the next page load without `php ace compile --fresh`; incomplete reports ask you to reload the page. When the Speed Tracker is active, the overlay starts hidden and opens when you click the error/warning count badge or **Open full compiler report** in Spark's insights. Press `ESC` or click **Dismiss** to close.
-- **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh` badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting). Page Insights also shows the matched route template, middleware stack, and route-resolution, binding, middleware, and handler timings; parameter names are shown without their values.
+- **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh/Ym` hit/miss badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting). Page Insights includes a request waterfall for global/route middleware, route matching/binding/handler, and template rendering; it also highlights slow SQL and shows recent route timings.
   - **Drag** the card to snap it to any corner (persisted in `localStorage`).
-  - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with request/runtime details, compiler diagnostic messages, source locations, suggested fixes, Copy Req ID, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**. Use **Open full compiler report** for code excerpts and editor links.
+  - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with request/runtime details, compiler diagnostic messages, clickable in-project source locations, suggested fixes, a **Copy diagnostic report** action, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**. The report includes sanitized SQL and no bound values.
+  - The browser panel records JavaScript errors, rejected promises, failed fetch/XHR calls, and API response statuses locally in the page; request query strings, bodies, and headers are not captured. It keeps at most 12 recent route timing summaries in browser `localStorage`.
+  - In development, Spark polls `/.ace/live-reload` every 2.2 seconds and reloads when a content fingerprint changes under `app/`, `config/`, `routes/`, `src/`, `views/`, or `public/assets/`. Disable it with `devtools.live_reload=false`; this probe is unavailable outside development and does not change API responses.
   - Moods: `happy` (`< 100 ms`), `neutral` (`100–300 ms`), `curious` (`300–700 ms`), `error` (`>= 700 ms` or compile errors), `warning` (compile warnings, prioritized over latency), `sleep` (idle), and `celebrate`.
 
 ```env
 SPEED_TRACKER_ENABLED=true
 SPEED_TRACKER_SOUND=false   # Optional soft chime when compile errors are fixed
 ```
+
+Cache hit/miss counters are reset at the start of each `Application::run()` and
+count actual `Cache::get()` lookups, including reads made by `Cache::has()` and
+`Cache::remember()`. `Cache::put()` itself is not a hit or miss. File-cache
+memory hits count as hits too, so the badge reflects request-level cache usage
+instead of stale totals from earlier requests.
+
+Database execution timings use a bounded, 20-entry SQL log with quoted literals
+and numeric literals redacted. Persistent PDO connections cannot use Ace's
+statement instrumentation; in development, Ace disables persistence for query
+profiling when persistence was not explicitly configured. If your project
+explicitly sets `db.persistent` or `DB_PERSISTENT`, that choice is preserved and
+Spark indicates that query timing is unavailable. Use `DB_PERSISTENT=true` when
+you specifically want to keep persistent PDO connections in development.
 
 ---
 
@@ -3545,7 +3561,21 @@ status, headers, JSON paths/subsets, and visible text.
 ### 4. Spark Request Flight Details
 
 On development HTML pages, Spark's Page Insights adds the matched route
-template, middleware names, and phase timings for matching, binding,
-middleware, handler execution, and the full route. It intentionally reports
-parameter names rather than values and does not display request bodies or
-headers; API responses and production pages do not receive the browser widget.
+template, global and route middleware timings, route matching/binding/handler
+phases, and template-render duration. It reports cache hits and misses from the
+current application dispatch, and lists executed SQL slower than 100 ms.
+Bound SQL values are never included in the log; SQL text is redacted and the
+log is capped at 20 entries. If `db.persistent`/`DB_PERSISTENT` is explicitly
+enabled, PDO cannot attach Ace's statement tracker and Spark says query timing
+is unavailable.
+
+The panel also captures browser JavaScript errors, unhandled promise rejections,
+fetch/XHR failures, and API response statuses, without collecting request bodies,
+headers, or URL query strings. Recent route timing summaries (up to 12) stay in
+browser `localStorage`. Compiler locations open existing source files under the
+project root with the `vscode://file/...` handler, and **Copy diagnostic report**
+copies the current request's safe diagnostic summary. In development, a
+fingerprint-only `/.ace/live-reload` endpoint is polled every 2.2 seconds to
+reload after content changes in `app/`, `config/`, `routes/`, `src/`, `views/`,
+or `public/assets/`; set `devtools.live_reload` to `false` to disable it.
+These tools are not injected into API responses or production pages.

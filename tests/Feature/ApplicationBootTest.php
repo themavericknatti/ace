@@ -7,6 +7,7 @@ use Ace\Application;
 use Ace\ApiException;
 use Ace\ProblemDetails;
 use Ace\RequestContext;
+use Ace\Cache;
 
 class ApplicationBootTest extends TestCase
 {
@@ -94,6 +95,69 @@ class ApplicationBootTest extends TestCase
         $this->assertSame('BOOK_NOT_FOUND', $payload['code']);
         $this->assertSame('/api/books/42', $payload['instance']);
         $this->assertSame($app->requestId, $payload['meta']['request_id']);
+    }
+
+    public function test_application_resets_cache_stats_then_counts_real_route_hits_and_misses(): void
+    {
+        $cacheDir = sys_get_temp_dir() . '/ace_app_cache_stats_' . bin2hex(random_bytes(4));
+        mkdir($cacheDir, 0755, true);
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/cache-stats';
+        $_SERVER['SCRIPT_NAME'] = '/index.php';
+
+        try {
+            $app = new Application(dirname(__DIR__, 2), [
+                'cache' => ['path' => $cacheDir],
+                'speed_tracker' => false,
+                'security' => [
+                    'maintenance' => ['check_enabled' => false],
+                    'firewall' => ['enabled' => false],
+                    'security_headers' => ['enabled' => false],
+                    'rate_limit' => ['enabled' => false],
+                    'cors' => ['enabled' => false],
+                    'csrf' => ['enabled' => false],
+                ],
+            ]);
+            Cache::get('outside-request');
+            $app->router->get('/cache-stats', static function (): string {
+                Cache::get('route-miss');
+                Cache::put('route-hit', 'cached');
+                Cache::get('route-hit');
+                return '<html><body>ok</body></html>';
+            });
+
+            $app->runForTest();
+
+            $this->assertSame(['hits' => 1, 'misses' => 1], Cache::getStats());
+        } finally {
+            Cache::setPath(null);
+            foreach (glob($cacheDir . '/*') ?: [] as $file) {
+                if (is_file($file)) {
+                    @unlink($file);
+                }
+            }
+            @rmdir($cacheDir);
+        }
+    }
+
+    public function test_development_live_reload_probe_returns_only_a_source_fingerprint(): void
+    {
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/.ace/live-reload';
+        $_SERVER['SCRIPT_NAME'] = '/index.php';
+
+        $app = new Application(dirname(__DIR__, 2), [
+            'env' => 'development',
+            'devtools' => ['live_reload' => true],
+            'speed_tracker' => false,
+        ]);
+
+        $payload = json_decode($app->runForTest(), true);
+
+        $this->assertIsArray($payload);
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', (string) ($payload['fingerprint'] ?? ''));
+        $this->assertArrayNotHasKey('files', $payload);
+        $this->assertArrayNotHasKey('source', $payload);
     }
 
     public function test_env_helper_function(): void
