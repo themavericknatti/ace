@@ -19,6 +19,7 @@ class Router
     protected ?array $currentRoute = null;
     protected array $currentParams = [];
     protected array $publicRoutes = [];
+    protected array $callableReflectionCache = [];
     public Request $request;
     public Response $response;
 
@@ -950,7 +951,7 @@ class Router
             }
 
             // Reflect the action method and resolve request, service, and route parameters
-            $reflection = new ReflectionMethod($controller, $action);
+            $reflection = $this->getCallableReflection([$controller, $action]);
             $arguments = $this->resolveCallableArguments($reflection, $params);
             $result = call_user_func_array([$controller, $action], $arguments);
 
@@ -959,7 +960,7 @@ class Router
 
         if (is_callable($callback)) {
             // Reflect the closure and resolve all injected and route parameters
-            $reflection = new ReflectionFunction($callback);
+            $reflection = $this->getCallableReflection($callback);
             $arguments = $this->resolveCallableArguments($reflection, $params);
             $result = call_user_func_array($callback, $arguments);
 
@@ -969,11 +970,31 @@ class Router
         throw new Exception("Route callback is not valid", 500);
     }
 
+    protected function getCallableReflection(array|\Closure $callback): ReflectionFunction|ReflectionMethod
+    {
+        if (is_array($callback)) {
+            $controller = $callback[0];
+            $action = (string) $callback[1];
+            $class = is_object($controller) ? get_class($controller) : (string) $controller;
+            $key = 'method:' . $class . '::' . $action;
+
+            return $this->callableReflectionCache[$key]
+                ??= new ReflectionMethod($controller, $action);
+        }
+
+        $key = 'closure:' . spl_object_id($callback);
+        return $this->callableReflectionCache[$key] ??= new ReflectionFunction($callback);
+    }
+
     /**
      * Convert framework response objects into the final route result.
      */
     protected function normalizeResult(mixed $result): mixed
     {
+        if ($result instanceof JsonResponse) {
+            return $result;
+        }
+
         if ($result instanceof JsonResource) {
             return $result->toResponse($this->request);
         }

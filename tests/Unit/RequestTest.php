@@ -84,6 +84,38 @@ class RequestTest extends TestCase
         $this->assertEquals('default', $request->header('Non-Existent', 'default'));
     }
 
+    public function test_json_request_bodies_support_vendor_media_types(): void
+    {
+        $_SERVER['REQUEST_METHOD'] = 'PATCH';
+        $_SERVER['CONTENT_TYPE'] = 'Application/Merge-Patch+JSON; charset=utf-8';
+
+        $request = new Request();
+        (new \ReflectionProperty(Request::class, 'rawRequestContent'))
+            ->setValue($request, '{"title":"Updated"}');
+
+        $this->assertSame(['title' => 'Updated'], $request->getBody());
+        $this->assertTrue($request->isJson());
+    }
+
+    public function test_json_request_bodies_are_parsed_for_options_requests(): void
+    {
+        $_SERVER['REQUEST_METHOD'] = 'OPTIONS';
+        $_SERVER['CONTENT_TYPE'] = 'application/json; charset=utf-8';
+
+        $request = new Request();
+        (new \ReflectionProperty(Request::class, 'rawRequestContent'))
+            ->setValue($request, '{"include":"metadata"}');
+
+        $this->assertSame(['include' => 'metadata'], $request->getBody());
+    }
+
+    public function test_vendor_json_accept_header_requests_json_responses(): void
+    {
+        $_SERVER['HTTP_ACCEPT'] = 'application/vnd.api+json';
+
+        $this->assertTrue((new Request())->expectsJson());
+    }
+
     public function test_ip_address_detection(): void
     {
         $_SERVER['HTTP_CF_CONNECTING_IP'] = '203.0.113.195';

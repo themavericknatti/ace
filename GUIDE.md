@@ -219,11 +219,29 @@ $router->get('/posts/{slug}', [PostController::class, 'show'])
 
 **Router behavior:**
 - Static routes use a direct hash lookup; dynamic routes are indexed by literal prefix before regex matching, keeping dispatch fast as route count grows.
+- Controller and closure reflection metadata is cached after first dispatch to reduce repeated route invocation overhead.
 - Inline constraints (`{id:\d+}`) and `->where('param', 'regex')` restrict parameter matching; optional parameters (`{slug?}`) are also supported with constraints.
 - `HEAD` requests automatically fall back to the matching `GET` route when no explicit `HEAD` route exists.
 - Register an explicit `HEAD` route with `$router->head('/health', $callback)` (takes precedence over the GET fallback).
 - `php ace route:list` lists all registered routes; GET routes display `GET|HEAD` when using the implicit HEAD fallback. Filter with `--method=HEAD`, `--path=/api`, or output JSON with `--json`.
 - Method mismatches return `405` with an `Allow` header; unmatched paths return `404`.
+
+**JSON APIs:**
+- JSON request bodies are available through `$request->getBody()` / `$request->all()` for every HTTP method, including vendor media types such as `application/merge-patch+json`.
+- Use `$request->isJson()` to inspect the request body media type and `$request->expectsJson()` to check whether a JSON response is appropriate.
+- Return a response value to set the status and headers without terminating the request:
+
+```php
+$router->post('/api/v1/articles', function (\Ace\Request $request, \Ace\Response $response) {
+    return $response->jsonResponse(
+        ['data' => $request->all()],
+        201,
+        ['Location' => '/api/v1/articles/42']
+    );
+});
+```
+
+Arrays and `JsonSerializable` route results continue to be encoded as JSON automatically. The existing `$response->json()` helper remains available for immediate output.
 
 **URL Generation in Views:**
 ```php

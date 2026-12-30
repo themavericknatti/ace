@@ -257,11 +257,7 @@ class Application
             || ($_ENV['APP_ENV'] ?? 'development') === 'development'
         ));
 
-        $isJson = $this->isApiRequest
-            || $this->request->isApi()
-            || str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
-            || str_contains($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '', 'XMLHttpRequest')
-            || str_contains($_SERVER['CONTENT_TYPE'] ?? '', 'application/json');
+        $isJson = $this->request->expectsJson() || $this->request->isJson();
 
         if ($isJson) {
             $this->response->setStatusCode($code);
@@ -403,7 +399,15 @@ class Application
             }
 
             $result = $this->router->resolve();
-            if ($this->request->method() !== 'head') {
+            if ($result instanceof JsonResponse) {
+                $this->response->setStatusCode($result->statusCode());
+                foreach ($result->headers() as $name => $value) {
+                    $this->response->setHeader($name, $value);
+                }
+                if ($this->request->method() !== 'head') {
+                    echo $result->body();
+                }
+            } elseif ($this->request->method() !== 'head') {
                 if ($result instanceof \JsonSerializable || is_array($result)) {
                     if (!headers_sent()) {
                         header('Content-Type: application/json; charset=utf-8');

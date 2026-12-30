@@ -122,6 +122,18 @@ class Response
     }
 
     /**
+     * Create a JSON response that can be returned from a route or controller.
+     */
+    public function jsonResponse(
+        mixed $data,
+        int $statusCode = 200,
+        array $headers = [],
+        int $options = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+    ): JsonResponse {
+        return new JsonResponse($data, $statusCode, $options, $headers);
+    }
+
+    /**
      * Redirect back to the previous page using HTTP_REFERER.
      */
     public function back(int $statusCode = 302, array $flashData = [], string $fallback = '/'): void

@@ -169,10 +169,56 @@ class Request
      */
     public function isAjax(): bool
     {
-        return $this->isApi()
-            || (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
-            || str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json')
-            || str_contains($_SERVER['CONTENT_TYPE'] ?? '', 'application/json');
+        return $this->expectsJson() || $this->isJson();
+    }
+
+    /**
+     * Determine whether the request body uses a JSON media type.
+     */
+    public function isJson(): bool
+    {
+        $contentType = $this->header('Content-Type') ?? '';
+        $mediaType = strtolower(trim(explode(';', $contentType, 2)[0]));
+
+        return $mediaType === 'application/json'
+            || (str_starts_with($mediaType, 'application/') && str_ends_with($mediaType, '+json'));
+    }
+
+    /**
+     * Determine whether the client accepts a JSON response.
+     */
+    public function expectsJson(): bool
+    {
+        if ($this->isApi()) {
+            return true;
+        }
+
+        if (strtolower($this->header('X-Requested-With', '') ?? '') === 'xmlhttprequest') {
+            return true;
+        }
+
+        $accept = $this->header('Accept', '') ?? '';
+        foreach (explode(',', $accept) as $acceptedType) {
+            [$mediaType, $parameters] = array_pad(explode(';', trim($acceptedType), 2), 2, '');
+            $mediaType = strtolower(trim($mediaType));
+            $quality = 1.0;
+
+            if (preg_match('/(?:^|;)\s*q\s*=\s*([0-9.]+)/i', $parameters, $matches)) {
+                $quality = (float) $matches[1];
+            }
+            if ($quality <= 0) {
+                continue;
+            }
+
+            if ($mediaType === 'application/json'
+                || $mediaType === 'application/*'
+                || (str_starts_with($mediaType, 'application/') && str_ends_with($mediaType, '+json'))
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -194,44 +240,8 @@ class Request
         }
 
         $body = [];
-        $actualMethod = strtolower($_SERVER['REQUEST_METHOD'] ?? 'get');
-
-        if ($actualMethod === 'get') {
-            foreach ($_GET as $key => $value) {
-                $body[$key] = $this->sanitize($value);
-            }
-        }
-
-        if ($actualMethod === 'post') {
-            // POST carries body for POST, PUT, PATCH, DELETE (via method spoofing)
-            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
-            if (str_contains($contentType, 'application/json')) {
-                foreach ($this->decodeJsonBody() as $key => $value) {
-                    $body[$key] = $this->sanitize($value);
-                }
-            } else {
-                foreach ($_POST as $key => $value) {
-                    if ($key === '_method') continue; // Don't include spoofing field
-                    $body[$key] = $this->sanitize($value);
-                }
-            }
-        }
-
-        // Native PUT/PATCH/DELETE (non-spoofed, e.g. from API clients)
-        if (in_array($actualMethod, ['put', 'patch', 'delete'], true)) {
-            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
-            if (str_contains($contentType, 'application/json')) {
-                foreach ($this->decodeJsonBody() as $key => $value) {
-                    $body[$key] = $this->sanitize($value);
-                }
-            } else {
-                // Parse form-encoded body from php://input for PUT/PATCH/DELETE
-                parse_str($this->getRawRequestContent(), $parsed);
-                foreach ($parsed as $key => $value) {
-                    if ($key === '_method') continue;
-                    $body[$key] = $this->sanitize($value);
-                }
-            }
+        foreach ($this->parseInputBody() as $key => $value) {
+            $body[$key] = $this->sanitize($value);
         }
 
         return $this->cachedBody = $body;
@@ -246,45 +256,38 @@ class Request
             return $this->cachedRawBody;
         }
 
-        $body = [];
+        return $this->cachedRawBody = $this->parseInputBody();
+    }
+
+    /**
+     * Parse the request payload once for both sanitized and raw input access.
+     */
+    protected function parseInputBody(): array
+    {
         $actualMethod = strtolower($_SERVER['REQUEST_METHOD'] ?? 'get');
 
+        if ($this->isJson()) {
+            $body = $this->decodeJsonBody();
+            return $actualMethod === 'get' ? array_replace($_GET, $body) : $body;
+        }
+
         if ($actualMethod === 'get') {
-            foreach ($_GET as $key => $value) {
-                $body[$key] = $value;
-            }
+            return $_GET;
         }
 
         if ($actualMethod === 'post') {
-            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
-            if (str_contains($contentType, 'application/json')) {
-                foreach ($this->decodeJsonBody() as $key => $value) {
-                    $body[$key] = $value;
-                }
-            } else {
-                foreach ($_POST as $key => $value) {
-                    if ($key === '_method') continue;
-                    $body[$key] = $value;
-                }
-            }
+            $body = $_POST;
+            unset($body['_method']);
+            return $body;
         }
 
         if (in_array($actualMethod, ['put', 'patch', 'delete'], true)) {
-            $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
-            if (str_contains($contentType, 'application/json')) {
-                foreach ($this->decodeJsonBody() as $key => $value) {
-                    $body[$key] = $value;
-                }
-            } else {
-                parse_str($this->getRawRequestContent(), $parsed);
-                foreach ($parsed as $key => $value) {
-                    if ($key === '_method') continue;
-                    $body[$key] = $value;
-                }
-            }
+            parse_str($this->getRawRequestContent(), $body);
+            unset($body['_method']);
+            return $body;
         }
 
-        return $this->cachedRawBody = $body;
+        return [];
     }
 
     /**

@@ -42,6 +42,20 @@ class RouterFixesTest extends TestCase
         $this->assertEquals('users-route', $this->router->resolve());
     }
 
+    public function test_callable_reflection_is_reused_between_dispatches(): void
+    {
+        $this->router->get('/cached', fn() => 'ok');
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/cached';
+
+        $this->assertSame('ok', $this->router->resolve());
+        $this->assertSame('ok', $this->router->resolve());
+
+        $cache = (new \ReflectionProperty(Router::class, 'callableReflectionCache'))
+            ->getValue($this->router);
+        $this->assertCount(1, $cache);
+    }
+
     public function test_public_route_flag_is_visible_to_middleware(): void
     {
         $isPublic = null;
