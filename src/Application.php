@@ -417,7 +417,14 @@ class Application
                     $output = (string) $result;
                     $env = (string) ($this->config['env'] ?? $_ENV['APP_ENV'] ?? 'production');
                     $isDevEnv = !$this->isApiRequest && in_array(strtolower($env), ['local', 'development', 'dev'], true);
-                    $compileReport = $isDevEnv ? FrameworkCompiler::loadReport(self::$ROOT_DIR) : null;
+                    $compileReport = null;
+                    if ($isDevEnv) {
+                        try {
+                            $compileReport = (new FrameworkCompiler(self::$ROOT_DIR))->compile();
+                        } catch (\Throwable) {
+                            $compileReport = FrameworkCompiler::loadReport(self::$ROOT_DIR);
+                        }
+                    }
                     $trackerEnabled = filter_var($this->config['speed_tracker'] ?? ($_ENV['SPEED_TRACKER_ENABLED'] ?? 'true'), FILTER_VALIDATE_BOOLEAN);
 
                     if ($trackerEnabled && \Ace\Ui\SpeedTracker::shouldInject($output, $env, $this->isApiRequest)) {

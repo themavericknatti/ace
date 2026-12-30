@@ -7,7 +7,7 @@ namespace Ace;
  *
  * Scans app/ (Controllers, Models, Services, Repositories, Policies, Middlewares,
  * Requests, Jobs), routes/, config/, and views/ using in-process PHP parsing
- * (token_get_all with TOKEN_PARSE) and Ace\ViewLinter, with mtime-based caching
+ * (token_get_all with TOKEN_PARSE) and Ace\ViewLinter, with content-hash caching
  * in storage/framework/compiler_cache.php.
  */
 class FrameworkCompiler
@@ -36,7 +36,7 @@ class FrameworkCompiler
     ];
 
     private string $rootDir;
-    /** @var array<string, array{mtime: int, size: int, issues: array}> */
+    /** @var array<string, array{mtime: int, size: int, hash?: string, issues: array}> */
     private array $cache = [];
 
     public function __construct(?string $rootDir = null)
@@ -84,9 +84,10 @@ class FrameworkCompiler
             $seen[$relPath] = true;
             $mtime = @filemtime($absPath) ?: 0;
             $size = @filesize($absPath) ?: 0;
+            $hash = @hash_file('sha256', $absPath);
 
             $entry = $this->cache[$relPath] ?? null;
-            if (!$fresh && $entry !== null && $entry['mtime'] === $mtime && $entry['size'] === $size) {
+            if (!$fresh && $entry !== null && is_string($hash) && isset($entry['hash']) && $entry['hash'] === $hash) {
                 $cachedCount++;
                 foreach ($entry['issues'] as $issue) {
                     $issues[] = $issue;
@@ -99,6 +100,7 @@ class FrameworkCompiler
             $this->cache[$relPath] = [
                 'mtime' => $mtime,
                 'size' => $size,
+                'hash' => is_string($hash) ? $hash : '',
                 'issues' => $fileIssues,
             ];
             foreach ($fileIssues as $issue) {
@@ -1036,7 +1038,7 @@ class FrameworkCompiler
     }
 
     /**
-     * @return array<string, array{mtime: int, size: int, issues: array}>
+     * @return array<string, array{mtime: int, size: int, hash?: string, issues: array}>
      */
     private function loadCache(): array
     {
@@ -1049,7 +1051,7 @@ class FrameworkCompiler
     }
 
     /**
-     * @param array<string, array{mtime: int, size: int, issues: array}> $cache
+     * @param array<string, array{mtime: int, size: int, hash?: string, issues: array}> $cache
      */
     private function saveCache(array $cache): void
     {

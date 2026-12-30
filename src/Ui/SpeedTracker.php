@@ -198,7 +198,7 @@ class SpeedTracker
         } elseif ($compileWarnings > 0) {
             $tips[] = "Compiler reported {$compileWarnings} warning(s) — open Spark's insights for the message and suggested fix.";
             if ($rawCompileIssues === []) {
-                $tips[] = 'No issue details were saved with this report. Run php ace compile --fresh to refresh the compiler report.';
+                $tips[] = 'No issue details are available yet. Reload the page to refresh the development compiler report.';
             }
         }
         if ($ms >= 700) {
@@ -441,7 +441,7 @@ class SpeedTracker
       '</article>';
     }).join('');
     if (!diagnosticItemsHtml) {
-      diagnosticItemsHtml = '<div class="ace-st-diag-empty">The compiler report lists ' + diagnosticSummary.join(' and ') + ', but has no source details. Run php ace compile --fresh to refresh it.</div>';
+      diagnosticItemsHtml = '<div class="ace-st-diag-empty">The compiler report lists ' + diagnosticSummary.join(' and ') + ', but has no source details. Reload the page to refresh it.</div>';
     } else if (data.compilerIssueCount > data.compileIssues.length) {
       diagnosticItemsHtml += '<div class="ace-st-diag-empty">Showing ' + data.compileIssues.length + ' of ' + data.compilerIssueCount + ' diagnostics.</div>';
     }

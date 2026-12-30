@@ -149,9 +149,9 @@ class CompilerOverlay
                 'category' => 'report',
                 'location' => 'No source location available',
                 'vscodeUrl' => '',
-                'copyText' => 'Compiler report has no diagnostic details. Run php ace compile --fresh to regenerate the report.',
+                'copyText' => 'Compiler report has no diagnostic details. Reload this page to refresh the development report.',
                 'message' => 'The compiler report lists ' . self::formatIssueCount($count, 'diagnostic') . ', but does not contain issue details.',
-                'hint' => 'Run php ace compile --fresh to regenerate the report with current source locations and messages.',
+                'hint' => 'The development report refreshes automatically from current source files when this page loads.',
                 'snippet' => [],
             ];
         }

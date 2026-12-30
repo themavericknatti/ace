@@ -125,7 +125,7 @@ class SpeedTrackerTest extends TestCase
 
         $this->assertStringContainsString('The compiler report lists ', $output);
         $this->assertStringContainsString(', but has no source details.', $output);
-        $this->assertStringContainsString('php ace compile --fresh', $output);
+        $this->assertStringContainsString('Reload the page to refresh it.', $output);
     }
 
     public function testRenderEscapesCompilerDiagnosticDetails(): void

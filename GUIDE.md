@@ -3093,13 +3093,13 @@ php ace compile:watch --interval=1
 | **Cross-Component** | Verifies `view('...')` / `render('...')` calls match existing templates under `views/` |
 | **Variables & Code Quality** | Detects unused local variables, undefined variables, unreachable code after `return`/`throw`/`break`/`continue`, duplicate array keys, leftover `dd()`/`dump()`/`var_dump()`, and unbounded `::all()` |
 | **Security** | Flags `eval`, `exec`, `shell_exec`, `system`, `passthru`, and `unserialize()` missing `allowed_classes` |
-| **Caching** | Stores results in `storage/framework/compiler_cache.php` and writes `storage/framework/compile_report.json` |
+| **Caching** | Uses content hashes in `storage/framework/compiler_cache.php` and writes `storage/framework/compile_report.json` |
 
 ### 3. Browser Dev Overlay & Unified Spark Speed Tracker
 
 Both tools run **only in `local` / `development` / `dev` mode**, are skipped on API/CLI requests, and render inside isolated **Shadow DOM** roots (`:host { all: initial; }`) so they never affect your app's CSS or templates:
 
-- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. Warning-only reports open the same diagnostic view with clear, non-blocking guidance; incomplete reports tell you to run `php ace compile --fresh` to regenerate details. When the Speed Tracker is active, the overlay starts hidden and opens when you click the error/warning count badge or **Open full compiler report** in Spark's insights. Press `ESC` or click **Dismiss** to close.
+- **Compiler Overlay (`Ace\Ui\CompilerOverlay`):** Shows every error/warning with a 3-line focused code excerpt, a direct `Fix:` hint, a **`Copy`** button, and an **`Open in VS Code`** (`vscode://file/...`) link. Development HTML requests incrementally refresh the report against current source contents, so fixed or removed diagnostics disappear on the next page load without `php ace compile --fresh`; incomplete reports ask you to reload the page. When the Speed Tracker is active, the overlay starts hidden and opens when you click the error/warning count badge or **Open full compiler report** in Spark's insights. Press `ESC` or click **Dismiss** to close.
 - **Unified Speed Tracker (`Ace\Ui\SpeedTracker`):** Floating draggable badge displaying request time (`ms`), HTTP method, path, peak memory (`MB`), live `DB: Xq` / `Cache: Xh` badges, compiler error/warning count badge, and **Spark**'s live reactions (pointer eye tracking, micro-blinks, click boop, idle `sleep` mode after 25s, fast-reload streak counter, and late-night greeting).
   - **Drag** the card to snap it to any corner (persisted in `localStorage`).
   - **Click Spark** (or press **`Alt+S`**) to open **Page Insights** with request/runtime details, compiler diagnostic messages, source locations, suggested fixes, Copy Req ID, light/dark **Theme** toggle (`prefers-color-scheme` sync), **Mini Mode**, and **Hide Session**. Use **Open full compiler report** for code excerpts and editor links.

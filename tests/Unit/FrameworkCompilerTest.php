@@ -67,6 +67,30 @@ class FrameworkCompilerTest extends TestCase
         $this->assertSame($report['error_count'], $loaded['error_count']);
     }
 
+    public function testIncrementalCompileDetectsSameSizeChangesWithUnchangedModificationTime(): void
+    {
+        $file = $this->tempRoot . '/app/Controllers/QuickEditController.php';
+        $original = "<?php\nnamespace App\\Controllers;\nclass QuickEditController { public function index() { \$unused = 1; } }\n";
+        $fixed = str_replace('$unused = 1;', 'return 1;   ', $original);
+        file_put_contents($file, $original);
+
+        $compiler = new FrameworkCompiler($this->tempRoot);
+        $initial = $compiler->compile(fresh: true, writeReport: true);
+        $this->assertContains('unused_var', array_column($initial['issues'], 'category'));
+        $this->assertSame(strlen($original), strlen($fixed));
+
+        $mtime = filemtime($file);
+        file_put_contents($file, $fixed);
+        touch($file, $mtime);
+        clearstatcache(true, $file);
+
+        $updated = $compiler->compile(fresh: false, writeReport: true);
+
+        $this->assertSame(1, $updated['files_scanned']);
+        $this->assertNotContains('unused_var', array_column($updated['issues'], 'category'));
+        $this->assertSame(0, FrameworkCompiler::loadReport($this->tempRoot)['warning_count']);
+    }
+
     public function testDetectsUnusedAndUndefinedVariablesUnreachableCodeAndDuplicateKeys(): void
     {
         $code = <<<'PHP'
@@ -209,6 +233,6 @@ PHP;
         ]);
 
         $this->assertStringContainsString('The compiler report lists 1 diagnostic', $html);
-        $this->assertStringContainsString('php ace compile --fresh', $html);
+        $this->assertStringContainsString('Reload this page to refresh the development report', $html);
     }
 }
