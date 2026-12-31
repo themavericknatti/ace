@@ -1333,6 +1333,7 @@ php ace migrate:status       # Show migration status
 | `php ace serve` | Start development server |
 | `php ace test` | Run PHPUnit test suite |
 | `php ace route:list [--method=X] [--path=X] [--json]` | List registered routes (GET routes include implicit HEAD) |
+| `php ace inspect [--json]` | Statically inspect application source for likely issues and architecture suggestions |
 | `php ace make:controller <Name>` | Generate Controller |
 | `php ace make:model <Name>` | Generate Model |
 | `php ace make:service <Name>` | Generate Service |
@@ -1366,6 +1367,8 @@ php ace migrate:status       # Show migration status
 | `php ace health` | Run environment, storage, and database health checks |
 | `php ace down` | Enable maintenance mode |
 | `php ace up` | Disable maintenance mode |
+
+`php ace inspect` is a read-only source scan. It reports likely unused controllers/actions and named routes, missing controller actions and views, unresolved model relationship targets, import-based dependency cycles, query calls inside loops, exact duplicate method bodies, unreferenced services/configuration files, and large/query-heavy controllers. Use `--json` for a machine-readable report. Because PHP supports dynamic registration and resolution, usage and architecture findings are heuristics; query performance findings are static risk signals, not measured timings.
 
 ---
 

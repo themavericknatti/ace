@@ -163,6 +163,7 @@ class CliUi
         $groups = [
             'Core' => [
                 ['serve', 'Start the local development server'],
+                ['inspect [--json]', 'Statically inspect routes, views, models, dependencies, and app code'],
                 ['route:list [--method=X] [--path=X]', 'List registered routes'],
                 ['openapi:export [--output=FILE] [--path=X] [--stdout]', 'Generate an OpenAPI 3.1 JSON document'],
                 ['tinker', 'Start the interactive PHP REPL console'],
