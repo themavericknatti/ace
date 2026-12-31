@@ -596,7 +596,10 @@ if (!function_exists('e')) {
 
 if (!function_exists('asset')) {
     /**
-     * Generate URL for a static asset located in public/assets.
+     * Generate a same-origin URL for an asset in public/assets.
+     *
+     * The route helper preserves the application's actual mount path, so this
+     * remains portable across hosts, protocols, and subdirectory deployments.
      *
      *   <link rel="stylesheet" href="<?= asset('css/style.css') ?>">
      */

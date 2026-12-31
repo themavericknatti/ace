@@ -282,6 +282,15 @@ asset('css/style.css')           // → /assets/css/style.css
 url('/custom/path')              // → http://domain.com/custom/path
 ```
 
+For project CSS and JavaScript, put files under `public/assets/` and use `asset()` in the layout:
+
+```php
+<link rel="stylesheet" href="<?= e(asset('css/app.css')) ?>">
+<script src="<?= e(asset('js/app.js')) ?>" defer></script>
+```
+
+`asset()` creates a same-origin URL and automatically keeps the app's mounted subdirectory (for example, `/ace/assets/css/app.css` in an XAMPP subfolder). It does not hard-code `APP_URL`, so changing domains, switching between HTTP and HTTPS, or using a local hostname does not leave asset links pointing at a different host. `APP_URL` remains useful for absolute canonical URLs via `url()`. For Apache/XAMPP, configure the site to serve the project's `public/` directory, or ensure the public front controller and rewrite rules are reachable; URL generation cannot work around a server-level `403` or a missing file.
+
 ---
 
 ## 6. Controllers
@@ -900,7 +909,7 @@ The component names and public props are the same in each preset, so views can u
 
 Supported button variants are `primary`, `secondary`, `success`, `danger`, `outline`, and `ghost`; sizes are `sm`, `md`, and `lg`. Badge tones are `info`, `success`, `warning`, `danger`, and `neutral`. Inputs and textareas accept `name`, `label`, `value`, `placeholder`, `help`, `error`, `required`, `id`, and `class`; errors are escaped and shown next to the field. Cards accept `title` and `subtitle` props plus optional `header` and `footer` named slots. Components escape text and attribute values; their slots use Ace's normal slot behavior.
 
-The `ace` preset copies `public/assets/css/ace-ui.css`; add `<link rel="stylesheet" href="/assets/css/ace-ui.css">` to the page layout to activate it. Its signature deep-teal, citrus-lime, and warm-coral palette is deliberately distinct from the Bootstrap and Tailwind defaults. Gradient buttons, lifted cards, a jewel-toned navbar, animated hover/press states, and clear keyboard-focus rings give the components a polished identity; transitions are disabled or simplified when the visitor requests reduced motion. Fields use fluid widths, and navbar/footer content wraps on narrower screens. Bootstrap and Tailwind variants only provide component markup/classes and do not create or download a stylesheet: load the framework in the layout with `@css` (configured by `CSS_FRAMEWORK`), `@css('tailwind')`, or `@css('bootstrap')`; `@tailwind` and `@bootstrap` are also available. The Ace kit provides fluid/wrapping layouts rather than a collapsible hamburger menu or a complete page grid, so add your own responsive layout where needed. Tailwind classes can be extended with responsive utilities through each component's `class` prop.
+The `ace` preset copies `public/assets/css/ace-ui.css`; add `<link rel="stylesheet" href="<?= e(asset('css/ace-ui.css')) ?>">` to the page layout to activate it. Its signature deep-teal, citrus-lime, and warm-coral palette is deliberately distinct from the Bootstrap and Tailwind defaults. Gradient buttons, lifted cards, a jewel-toned navbar, animated hover/press states, and clear keyboard-focus rings give the components a polished identity; transitions are disabled or simplified when the visitor requests reduced motion. Fields use fluid widths, and navbar/footer content wraps on narrower screens. Bootstrap and Tailwind variants only provide component markup/classes and do not create or download a stylesheet: load the framework in the layout with `@css` (configured by `CSS_FRAMEWORK`), `@css('tailwind')`, or `@css('bootstrap')`; `@tailwind` and `@bootstrap` are also available. The Ace kit provides fluid/wrapping layouts rather than a collapsible hamburger menu or a complete page grid, so add your own responsive layout where needed. Tailwind classes can be extended with responsive utilities through each component's `class` prop.
 
 ### View Linting (`view:lint`)
 
