@@ -201,6 +201,9 @@ $router->post('/users', [UserController::class, 'store'])->name('users.store');
 $router->put('/users/{id}', [UserController::class, 'update'])->name('users.update');
 $router->delete('/users/{id}', [UserController::class, 'destroy'])->name('users.destroy');
 
+// Single-action (invokable) controller
+$router->get('/reports', ReportController::class);
+
 // Middleware on routes
 $router->get('/dashboard', [DashboardController::class, 'index'])
     ->name('dashboard')
@@ -220,6 +223,7 @@ $router->get('/posts/{slug}', [PostController::class, 'show'])
 ```
 
 **Router behavior:**
+- A controller extending `Ace\Controller` with a public `__invoke()` method can be registered directly by class name for a single-action route; injected request and route parameters work as they do for regular controller actions.
 - Static routes use a direct hash lookup; dynamic routes are indexed by literal prefix before regex matching, keeping dispatch fast as route count grows.
 - Controller and closure reflection metadata is cached after first dispatch to reduce repeated route invocation overhead.
 - Inline constraints (`{id:\d+}`) and `->where('param', 'regex')` restrict parameter matching; optional parameters (`{slug?}`) are also supported with constraints.
@@ -1771,6 +1775,28 @@ Available factories are `validation()`, `invalidQuery()`, `unauthorized()`,
 They return `ApiException` instances and can be thrown to use Ace's automatic
 Problem Details handling. Pass a custom error code/detail where supported, or
 use the constructor directly for an application-specific status and metadata.
+
+For a concise HTTP error in either a web route or an API route, use the global
+`abort()` helper. It throws immediately; Ace's exception handler sets the HTTP
+status and renders its normal HTML error page for browser requests or JSON for
+API requests. The optional third argument supplies response headers:
+
+```php
+$router->get('/books/{id}', function (string $id) {
+    $book = findBook($id);
+    if ($book === null) {
+        abort(404, 'The requested book was not found.');
+    }
+
+    return view('books/show', ['book' => $book]);
+});
+
+abort(429, 'Please try again later.', ['Retry-After' => 30]);
+```
+
+The status must be between `400` and `599`; if no message is supplied, Ace
+uses the standard reason phrase where available. Use `ApiException` instead
+when you need a custom Problem Details code, title, errors, or metadata.
 
 ---
 

@@ -258,6 +258,11 @@ class Application
         }
 
         $this->response->setStatusCode($code);
+        if ($exception instanceof \Ace\Exceptions\HttpException) {
+            foreach ($exception->headers as $name => $value) {
+                $this->response->setHeader($name, (string) $value);
+            }
+        }
 
 		// Generate unique error incident reference ID for easy tracking in logs
         $errorId = 'ERR-' . strtoupper(substr(md5(uniqid('', true)), 0, 8));

@@ -61,7 +61,7 @@ Ace Core organizes framework responsibilities into decoupled, reusable modules u
 | Module | Core Classes | Purpose |
 | :--- | :--- | :--- |
 | **Kernel & Container** | `Ace\Application`, `Ace\Container` | Application bootstrap lifecycle and dependency injection. |
-| **HTTP & Routing** | `Ace\Router`, `Ace\Route`, `Ace\Request`, `Ace\Response`, `Ace\HttpTestClient` | RESTful routing, explicit parameter binding, route groups, HTTP responses, and in-process application tests. |
+| **HTTP & Routing** | `Ace\Router`, `Ace\Route`, `Ace\Request`, `Ace\Response`, `Ace\Exceptions\HttpException`, `Ace\HttpTestClient` | RESTful routing, explicit parameter binding, route groups, abortable HTTP errors, responses, and in-process application tests. |
 | **HTTP Client** | `Ace\Http`, `Ace\HttpResponse` | Fluent REST client for consuming external web services and APIs. |
 | **Storage & Disks** | `Ace\Storage`, `Ace\Storage\LocalStorageDriver` | Driver-based filesystem abstraction with public/local disks and URLs. |
 | **Database & ORM** | `Ace\Database`, `Ace\Model`, `Ace\QueryBuilder`, `Ace\Relations\*`, `Ace\Schema` | PDO abstraction, Soft Deletes, savepoint transactions, relationships, and cross-platform schema blueprints/checks. |
@@ -346,6 +346,16 @@ $response = $app->test()->postJson('/api/books', ['title' => 'A Framework Guide'
 
 $response->assertStatus(201)
     ->assertJsonPath('data.title', 'A Framework Guide');
+```
+
+Use the global `abort()` helper to stop a route with an HTTP error. Ace renders
+the normal HTML error page for browser requests and a JSON error for API
+requests; use `ApiException` when an API needs the richer Problem Details format.
+
+```php
+if ($book === null) {
+    abort(404, 'The requested book was not found.');
+}
 ```
 
 In development HTML pages, Spark Page Insights shows route and middleware timings, template-render and compiler time, cache hits/misses, redacted slow SQL, and browser errors/API response statuses. Ace Live fragment actions skip compiler refresh work, unchanged compiler reports are reused, and the reload probe checks lightweight file metadata rather than reading every file on each poll. Persistent PDO connections are respected when explicitly configured; query timing is unavailable for those handles. See [GUIDE.md](GUIDE.md) for privacy details, switches, custom resolvers, test-client methods/assertions, and pagination configuration.

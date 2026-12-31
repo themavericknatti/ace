@@ -1122,7 +1122,13 @@ class Router
     protected function executeCallback($callback, array $params = []): mixed
     {
         if (is_string($callback)) {
-            return $this->renderView($callback);
+            if (class_exists($callback)
+                && is_subclass_of($callback, Controller::class)
+                && method_exists($callback, '__invoke')) {
+                $callback = [$callback, '__invoke'];
+            } else {
+                return $this->renderView($callback);
+            }
         }
 
         if (is_array($callback)) {

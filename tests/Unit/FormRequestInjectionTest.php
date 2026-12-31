@@ -45,6 +45,14 @@ class StubFormRequestController extends Controller
     }
 }
 
+class StubInvokableController extends Controller
+{
+    public function __invoke(Request $request, int $id): string
+    {
+        return $request->getPath() . ':' . $id;
+    }
+}
+
 class FormRequestInjectionTest extends TestCase
 {
     protected function setUp(): void
@@ -95,6 +103,17 @@ class FormRequestInjectionTest extends TestCase
         $result = $router->resolve();
 
         $this->assertEquals('index:/test-index', $result);
+    }
+
+    public function test_route_can_use_an_invokable_controller_class_string(): void
+    {
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/test-invoke/42';
+
+        $router = new Router(new Request(), new Response());
+        $router->get('/test-invoke/{id}', StubInvokableController::class);
+
+        $this->assertSame('/test-invoke/42:42', $router->resolve());
     }
 
     public function test_closure_receives_form_request_subclass(): void

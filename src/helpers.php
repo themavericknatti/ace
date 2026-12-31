@@ -288,6 +288,18 @@ if (!function_exists('redirect')) {
     }
 }
 
+if (!function_exists('abort')) {
+    /**
+     * Stop the current request with an HTTP error response.
+     *
+     * @param array<string, string|int|float> $headers
+     */
+    function abort(int $statusCode, string $message = '', array $headers = []): never
+    {
+        throw new \Ace\Exceptions\HttpException($statusCode, $message, $headers);
+    }
+}
+
 if (!function_exists('url')) {
     /**
      * Generate an absolute or relative URL.
