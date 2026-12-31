@@ -1177,6 +1177,37 @@ $users = User::query()->paginate(15);
 return JsonResource::collectionResponse($users);
 ```
 
+`JsonResource::toArray(Request $request)` defines the representation. `resolve()` returns the usual `data` envelope; `resolveData()` returns only the transformed fields. Resources also support `toJson()`, `jsonSerialize()`, read-only property forwarding to the wrapped model, and nested resources, collections, and dates.
+
+Conditional fields are omitted when their condition is not met, rather than serialized as `null`. `whenLoaded()` only reads relations already loaded on an Ace model, so it will not trigger lazy-loading queries:
+
+```php
+public function toArray(Request $request): array
+{
+    return [
+        'id' => $this->id,
+        'name' => $this->whenHas('name'),
+        'email' => $this->when($request->get('include_email', false), fn() => $this->email),
+        'posts' => $this->whenLoaded('posts', fn($posts) => PostResource::collection($posts)),
+        'posts_count' => $this->whenCounted('posts'),
+        'votes_sum' => $this->whenAggregated('votes', 'amount', 'sum'),
+        $this->mergeWhen($request->get('include_internal', false), fn() => ['internal_note' => $this->internal_note]),
+    ];
+}
+```
+
+`when()` accepts an optional fallback; `whenHas()` and `whenLoaded()` can transform their present value with a callback. `whenNotNull()`, `whenCounted()`, and `whenAggregated()` provide common conditional cases. Use `merge()` or `mergeWhen()` to insert multiple top-level fields together.
+
+The legacy `UserResource::collection($users)` continues to return an array. For fluent collection metadata or paginator envelopes, use `resourceCollection()` (or its `collect()` alias):
+
+```php
+return UserResource::resourceCollection($users)
+    ->additional(['meta' => ['source' => 'admin']])
+    ->toResponse($request);
+```
+
+Resource collections accept arrays, `Ace\Collection`, any iterable, and `Paginator`; paginator collections automatically include `meta` and `links`. Use `additional([...])` on an individual resource or collection to add top-level response data.
+
 Every API/JSON error (including 404/405/429/validation errors) uses the same JSON envelope:
 `{ success: false, status: "error", message, code, errors?, errorId?, request_id? }`.
 

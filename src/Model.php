@@ -271,6 +271,14 @@ abstract class Model implements \ArrayAccess, \IteratorAggregate, \JsonSerializa
     }
 
     /**
+     * Whether an attribute exists, including attributes whose value is null.
+     */
+    public function hasAttribute(string $name): bool
+    {
+        return array_key_exists($name, $this->attributes);
+    }
+
+    /**
      * Get a cached relation value if it was eager-loaded, otherwise the default.
      */
     public function getRelation(string $name, mixed $default = null): mixed
