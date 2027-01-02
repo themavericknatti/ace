@@ -141,9 +141,8 @@ class Application
             ? (bool) $this->dbConfig['lazy']
             : filter_var($_ENV['DB_LAZY'] ?? 'false', FILTER_VALIDATE_BOOLEAN);
 
-        $explicitPersistentSetting = !$configLoaded
-            && array_key_exists('persistent', (array) ($config['db'] ?? []));
-        if (!$configLoaded && $this->isDevelopmentEnvironment()
+        $explicitPersistentSetting = array_key_exists('persistent', (array) ($config['db'] ?? []));
+        if ($this->isDevelopmentEnvironment()
             && !$explicitPersistentSetting
             && !isset($_ENV['DB_PERSISTENT'])) {
             $this->dbConfig['persistent'] = false;
@@ -430,7 +429,9 @@ class Application
         ob_start();
         try {
             Cache::resetStats();
-            $this->db?->resetQueryCount();
+            foreach ($this->activeDatabaseConnections() as $connection) {
+                $connection->resetQueryCount();
+            }
             $this->requestTimings = [];
             $this->view->resetRenderDuration();
 
@@ -523,9 +524,7 @@ class Application
                         $durationMs = (hrtime(true) - $this->startTime) / 1_000_000;
                         $opcache = HealthCheck::opcacheStatus();
                         $cacheStats = Cache::getStats();
-                        $dbInfo = $this->db !== null
-                            ? ($this->db->getDriver() . ($this->lazyDb ? ' (lazy)' : ''))
-                            : ($this->lazyDb ? 'lazy (unopened)' : 'none');
+                        $dbMetrics = $this->collectDatabaseMetrics();
                         $sessionInfo = $this->session->isStarted() ? 'active' : 'not started';
                         $routeFlight = $this->router->flightRecorder();
                         $routeInfo = !empty($routeFlight['matched'])
@@ -539,15 +538,16 @@ class Application
                             'cache' => Cache::getDriver(),
                             'cache_hits' => $cacheStats['hits'],
                             'cache_misses' => $cacheStats['misses'],
-                            'db' => $dbInfo,
-                            'db_queries' => $this->db !== null ? $this->db->getQueryCount() : 0,
+                            'db' => $dbMetrics['db'],
+                            'db_connected' => $dbMetrics['db_connected'],
+                            'db_queries' => $dbMetrics['db_queries'],
                             'session' => $sessionInfo,
                             'request_id' => $this->requestId,
                             'route' => $routeInfo,
                             'route_flight' => $routeFlight,
                             'request_timings' => $this->requestTimings,
-                            'queries' => $this->db?->getQueryLog() ?? [],
-                            'query_tracking_enabled' => $this->db?->isQueryTrackingEnabled() ?? false,
+                            'queries' => $dbMetrics['queries'],
+                            'query_tracking_enabled' => $dbMetrics['query_tracking_enabled'],
                             'project_root' => self::$ROOT_DIR,
                             'live_reload' => $isDevEnv && $this->liveReloadEnabled(),
                             'live_fingerprint' => $isDevEnv && $this->liveReloadEnabled()
@@ -581,6 +581,94 @@ class Application
         } finally {
             $this->requestTimings[$name] = round(max(0, hrtime(true) - $startedAt) / 1_000_000, 2);
         }
+    }
+
+    /**
+     * Collect deduplicated active database connections (default + named partitions).
+     *
+     * @return array<int, Database>
+     */
+    private function activeDatabaseConnections(): array
+    {
+        $connections = [];
+        if ($this->db !== null) {
+            $connections[spl_object_id($this->db)] = $this->db;
+        }
+        foreach (Database::getConnections() as $connection) {
+            if ($connection instanceof Database) {
+                $connections[spl_object_id($connection)] = $connection;
+            }
+        }
+        return array_values($connections);
+    }
+
+    /**
+     * Aggregate database status, query count, and bounded query log across active connections.
+     *
+     * @return array{db: string, db_connected: bool, db_queries: int, queries: array<int, array{sql: string, duration_ms: float, success: bool}>, query_tracking_enabled: bool}
+     */
+    private function collectDatabaseMetrics(): array
+    {
+        $connections = $this->activeDatabaseConnections();
+        if ($connections === []) {
+            return [
+                'db' => $this->lazyDb ? 'lazy (unopened)' : 'none',
+                'db_connected' => false,
+                'db_queries' => 0,
+                'queries' => [],
+                'query_tracking_enabled' => false,
+            ];
+        }
+
+        $drivers = [];
+        $queryCount = 0;
+        $queries = [];
+        $allTracked = true;
+
+        foreach ($connections as $connection) {
+            $drivers[] = $connection->getDriver();
+            $queryCount += $connection->getQueryCount();
+            foreach ($connection->getQueryLog() as $entry) {
+                $queries[] = $entry;
+            }
+            if (!$connection->isQueryTrackingEnabled()) {
+                $allTracked = false;
+            }
+        }
+
+        while (count($queries) > Database::QUERY_LOG_LIMIT) {
+            $evictIndex = null;
+            foreach ($queries as $index => $entry) {
+                if (($entry['duration_ms'] ?? 0.0) < Database::SLOW_QUERY_THRESHOLD_MS) {
+                    $evictIndex = $index;
+                    break;
+                }
+            }
+            if ($evictIndex === null) {
+                $lowestDuration = null;
+                foreach ($queries as $index => $entry) {
+                    $duration = (float) ($entry['duration_ms'] ?? 0.0);
+                    if ($lowestDuration === null || $duration < $lowestDuration) {
+                        $lowestDuration = $duration;
+                        $evictIndex = $index;
+                    }
+                }
+            }
+            array_splice($queries, $evictIndex ?? 0, 1);
+        }
+
+        $driverList = implode(', ', array_values(array_unique($drivers)));
+        if ($this->db !== null && $this->lazyDb) {
+            $driverList .= ' (lazy)';
+        }
+
+        return [
+            'db' => $driverList,
+            'db_connected' => true,
+            'db_queries' => $queryCount,
+            'queries' => $queries,
+            'query_tracking_enabled' => $allTracked,
+        ];
     }
 
     private function isDevelopmentEnvironment(): bool

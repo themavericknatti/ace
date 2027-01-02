@@ -138,4 +138,41 @@ class DatabaseFixesTest extends TestCase
         $this->assertTrue($db->isQueryTrackingEnabled());
         $this->assertSame(1, (int) $db->pdo->query('SELECT 1')->fetchColumn());
     }
+
+    public function test_query_log_preserves_slow_queries_when_more_than_twenty_fast_queries_follow(): void
+    {
+        $db = $this->app->db;
+        $db->resetQueryCount();
+
+        $db->recordQuery('SELECT * FROM slow_table', 142.5, true);
+        for ($i = 0; $i < 25; $i++) {
+            $db->recordQuery('SELECT * FROM fast_table', 1.2, true);
+        }
+
+        $this->assertSame(26, $db->getQueryCount());
+        $log = $db->getQueryLog();
+        $this->assertCount(20, $log);
+
+        $slowEntries = array_values(array_filter(
+            $log,
+            static fn(array $entry): bool => $entry['duration_ms'] >= 100.0
+        ));
+        $this->assertCount(1, $slowEntries);
+        $this->assertSame('SELECT * FROM slow_table', $slowEntries[0]['sql']);
+    }
+
+    public function test_table_exists_records_query_timing_and_handles_multibyte_sql_safely(): void
+    {
+        $db = $this->app->db;
+        $db->resetQueryCount();
+
+        $this->assertTrue($db->tableExists('fix_articles'));
+        $this->assertFalse($db->tableExists('missing_table_xyz'));
+        $this->assertSame(2, $db->getQueryCount());
+        $this->assertFalse($db->getQueryLog()[1]['success']);
+
+        $db->recordQuery('SELECT "' . str_repeat('é', 200) . '"', 5.0, true);
+        $lastSql = $db->getQueryLog()[array_key_last($db->getQueryLog())]['sql'];
+        $this->assertTrue(mb_check_encoding($lastSql, 'UTF-8'));
+    }
 }

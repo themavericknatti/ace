@@ -202,4 +202,58 @@ class SpeedTrackerTest extends TestCase
         $this->assertStringNotContainsString('<img src=x onerror=alert(1)>', $output);
         $this->assertStringContainsString('\\u0026lt;script\\u0026gt;alert(1)\\u0026lt;/script\\u0026gt;', $output);
     }
+
+    public function testRenderDistinguishesDisconnectedAndPersistentDatabaseStates(): void
+    {
+        $disconnected = SpeedTracker::render(12.0, 'GET', '/', null, [
+            'db' => 'none',
+            'db_connected' => false,
+            'db_queries' => 0,
+            'query_tracking_enabled' => false,
+        ]);
+        $this->assertStringContainsString('"dbConnected":false', $disconnected);
+        $this->assertStringContainsString('No database connection was opened on this request.', $disconnected);
+        $this->assertStringContainsString('DB: 0q', $disconnected);
+
+        $persistent = SpeedTracker::render(12.0, 'GET', '/', null, [
+            'db' => 'mysql',
+            'db_connected' => true,
+            'db_queries' => 0,
+            'query_tracking_enabled' => false,
+        ]);
+        $this->assertStringContainsString('DB: untracked', $persistent);
+        $this->assertStringContainsString('Unavailable (persistent PDO)', $persistent);
+        $this->assertStringContainsString('Query timing is unavailable while persistent PDO connections are enabled.', $persistent);
+
+        $partial = SpeedTracker::render(12.0, 'GET', '/', null, [
+            'db' => 'sqlite, mysql',
+            'db_connected' => true,
+            'db_queries' => 2,
+            'query_tracking_enabled' => false,
+        ]);
+        $this->assertStringContainsString('DB: 2q+', $partial);
+        $this->assertStringContainsString('2+ (partial)', $partial);
+    }
+
+    public function testRenderShowsSlowQueryBadgeTipAndDatabaseQueriesAndHandlesInvalidUtf8(): void
+    {
+        $output = SpeedTracker::render(180.0, 'GET', '/orders', null, [
+            'db' => 'mysql',
+            'db_connected' => true,
+            'db_queries' => 2,
+            'query_tracking_enabled' => true,
+            'queries' => [
+                ['sql' => "SELECT * FROM orders WHERE note = '\xC3'", 'duration_ms' => 145.6, 'success' => true],
+                ['sql' => 'SELECT 1', 'duration_ms' => 1.2, 'success' => true],
+            ],
+        ]);
+
+        $this->assertStringContainsString('var data = {', $output);
+        $this->assertStringContainsString('"slowBadgeCount":1', $output);
+        $this->assertStringContainsString('1 slow database query exceeded 100 ms', $output);
+        $this->assertStringContainsString('Database queries', $output);
+        $this->assertStringContainsString('data-ace-st-db-queries', $output);
+        $this->assertStringContainsString('data-ace-st-open-insights', $output);
+        $this->assertStringContainsString('database: {', $output);
+    }
 }

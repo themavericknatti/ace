@@ -19,6 +19,8 @@ class Database
     protected bool $queryTrackingEnabled = true;
     /** @var array<int, array{sql: string, duration_ms: float, success: bool}> */
     protected array $queryLog = [];
+    public const SLOW_QUERY_THRESHOLD_MS = 100.0;
+    public const QUERY_LOG_LIMIT = 20;
 
     /**
      * Persistent schema cache file path.
@@ -244,13 +246,43 @@ class Database
         $sql = preg_replace("/'(?:''|\\\\.|[^'])*'/", "'?'", $sql) ?? $sql;
         $sql = preg_replace('/(?<![A-Za-z_])\d+(?:\.\d+)?(?![A-Za-z_])/', '?', $sql) ?? $sql;
         $sql = preg_replace('/\s+/', ' ', trim($sql)) ?? trim($sql);
+        $truncatedSql = function_exists('mb_substr')
+            ? mb_substr($sql, 0, 240, 'UTF-8')
+            : substr($sql, 0, 240);
         $this->queryLog[] = [
-            'sql' => substr($sql, 0, 240),
+            'sql' => $truncatedSql,
             'duration_ms' => round(max(0.0, $durationMs), 2),
             'success' => $success,
         ];
-        if (count($this->queryLog) > 20) {
-            array_shift($this->queryLog);
+        $this->trimQueryLog();
+    }
+
+    /**
+     * Keep queryLog bounded while preferring to retain slow queries (>= 100 ms).
+     */
+    private function trimQueryLog(): void
+    {
+        while (count($this->queryLog) > self::QUERY_LOG_LIMIT) {
+            $evictIndex = null;
+            foreach ($this->queryLog as $index => $entry) {
+                if (($entry['duration_ms'] ?? 0.0) < self::SLOW_QUERY_THRESHOLD_MS) {
+                    $evictIndex = $index;
+                    break;
+                }
+            }
+
+            if ($evictIndex === null) {
+                $lowestDuration = null;
+                foreach ($this->queryLog as $index => $entry) {
+                    $duration = (float) ($entry['duration_ms'] ?? 0.0);
+                    if ($lowestDuration === null || $duration < $lowestDuration) {
+                        $lowestDuration = $duration;
+                        $evictIndex = $index;
+                    }
+                }
+            }
+
+            array_splice($this->queryLog, $evictIndex ?? 0, 1);
         }
     }
 
@@ -398,6 +430,16 @@ class Database
     }
 
     /**
+     * Return all currently instantiated named database connections.
+     *
+     * @return array<string, Database>
+     */
+    public static function getConnections(): array
+    {
+        return static::$connections;
+    }
+
+    /**
      * Disconnect and clear one or all cached database connections.
      */
     public static function disconnect(?string $name = null): void
@@ -479,12 +521,20 @@ class Database
      */
     public function tableExists(string $table): bool
     {
+        $safeTable = preg_replace('/[^A-Za-z0-9_]/', '', $table);
+        $sql = "SELECT 1 FROM `{$safeTable}` LIMIT 1";
+        $startedAt = $this->queryTrackingEnabled ? hrtime(true) : 0;
+        $success = false;
         try {
-            $safeTable = preg_replace('/[^A-Za-z0-9_]/', '', $table);
-            $result = $this->pdo->query("SELECT 1 FROM `{$safeTable}` LIMIT 1");
-            return $result !== false;
+            $result = $this->pdo->query($sql);
+            $success = $result !== false;
+            return $success;
         } catch (Exception $e) {
             return false;
+        } finally {
+            if ($this->queryTrackingEnabled) {
+                $this->recordQuery($sql, max(0, hrtime(true) - $startedAt) / 1_000_000, $success);
+            }
         }
     }
 

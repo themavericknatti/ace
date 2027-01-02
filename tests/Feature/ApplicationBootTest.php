@@ -261,4 +261,64 @@ class ApplicationBootTest extends TestCase
         $this->assertStringContainsString('name="_method"', $html);
         $this->assertStringContainsString('value="DELETE"', $html);
     }
+
+    public function test_development_defaults_db_persistent_to_false_even_when_config_loaded(): void
+    {
+        $previousPersistent = $_ENV['DB_PERSISTENT'] ?? null;
+        unset($_ENV['DB_PERSISTENT']);
+
+        try {
+            $app = new Application(dirname(__DIR__, 2), [
+                'env' => 'development',
+                'db' => [
+                    'driver' => 'sqlite',
+                    'database' => ':memory:',
+                ],
+            ], true);
+
+            $prop = new \ReflectionProperty(Application::class, 'dbConfig');
+            $dbConfig = $prop->getValue($app);
+
+            $this->assertFalse($dbConfig['persistent'] ?? true);
+        } finally {
+            if ($previousPersistent !== null) {
+                $_ENV['DB_PERSISTENT'] = $previousPersistent;
+            }
+        }
+    }
+
+    public function test_collect_database_metrics_aggregates_named_connections_and_handles_no_db(): void
+    {
+        $previousApp = Application::$app;
+        try {
+            $noDbApp = new Application(dirname(__DIR__, 2), [
+                'env' => 'development',
+                'db' => ['database' => ''],
+            ], true);
+            $method = new \ReflectionMethod(Application::class, 'collectDatabaseMetrics');
+            $metrics = $method->invoke($noDbApp);
+            $this->assertFalse($metrics['db_connected']);
+            $this->assertSame('none', $metrics['db']);
+            $this->assertSame(0, $metrics['db_queries']);
+            $this->assertFalse($metrics['query_tracking_enabled']);
+
+            $defaultDb = new \Ace\Database(['driver' => 'sqlite', 'database' => ':memory:']);
+            $secondaryDb = new \Ace\Database(['driver' => 'sqlite', 'database' => ':memory:']);
+            $defaultDb->recordQuery('SELECT 1', 2.0, true);
+            $secondaryDb->recordQuery('SELECT * FROM heavy_report', 180.4, true);
+
+            $noDbApp->db = $defaultDb;
+            \Ace\Database::addConnection('spark_test_secondary', $secondaryDb);
+
+            $combined = $method->invoke($noDbApp);
+            $this->assertTrue($combined['db_connected']);
+            $this->assertSame(2, $combined['db_queries']);
+            $this->assertTrue($combined['query_tracking_enabled']);
+            $this->assertCount(2, $combined['queries']);
+            $this->assertSame('SELECT * FROM heavy_report', $combined['queries'][1]['sql']);
+        } finally {
+            \Ace\Database::disconnect('spark_test_secondary');
+            Application::$app = $previousApp;
+        }
+    }
 }

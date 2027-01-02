@@ -118,6 +118,14 @@ class SpeedTracker
         $queryTrackingEnabled = (bool) ($details['query_tracking_enabled'] ?? true);
         $requestTimings = array_filter((array) ($details['request_timings'] ?? []), 'is_numeric');
         $queries = array_values(array_filter((array) ($details['queries'] ?? []), 'is_array'));
+        $normalizedQueries = [];
+        foreach (array_slice($queries, 0, 20) as $query) {
+            $normalizedQueries[] = [
+                'sql' => (string) ($query['sql'] ?? 'Query text unavailable'),
+                'duration_ms' => round(max(0.0, (float) ($query['duration_ms'] ?? 0)), 2),
+                'success' => (bool) ($query['success'] ?? true),
+            ];
+        }
 
         if ($compileErrors > 0) {
             $mood = 'error';
@@ -166,6 +174,9 @@ class SpeedTracker
         $phpVersion = (string) ($details['php'] ?? PHP_VERSION);
         $cacheDriver = (string) ($details['cache'] ?? 'file');
         $dbInfo = (string) ($details['db'] ?? 'n/a');
+        $dbConnected = array_key_exists('db_connected', $details)
+            ? (bool) $details['db_connected']
+            : (!in_array(strtolower($dbInfo), ['none', 'n/a', 'lazy (unopened)'], true) || $dbQueries !== null || $normalizedQueries !== []);
         $sessionInfo = (string) ($details['session'] ?? 'n/a');
         $opcacheEnabled = (bool) ($details['opcache'] ?? (function_exists('opcache_get_status') && filter_var(ini_get('opcache.enable'), FILTER_VALIDATE_BOOLEAN)));
         $requestId = (string) ($details['request_id'] ?? '');
@@ -188,7 +199,14 @@ class SpeedTracker
             ['label' => 'Session', 'value' => $sessionInfo],
         ];
         if ($dbQueries !== null) {
-            $rows[] = ['label' => 'DB Queries', 'value' => (string) $dbQueries];
+            if ($dbConnected && !$queryTrackingEnabled) {
+                $dbQueriesLabel = $dbQueries > 0
+                    ? $dbQueries . '+ (partial)'
+                    : 'Unavailable (persistent PDO)';
+            } else {
+                $dbQueriesLabel = (string) $dbQueries;
+            }
+            $rows[] = ['label' => 'DB Queries', 'value' => $dbQueriesLabel];
         }
         if ($cacheHits !== null || $cacheMisses !== null) {
             $rows[] = ['label' => 'Cache I/O', 'value' => ($cacheHits ?? 0) . ' hit / ' . ($cacheMisses ?? 0) . ' miss'];
@@ -214,6 +232,16 @@ class SpeedTracker
             $rows[] = ['label' => 'Request ID', 'value' => substr($requestId, 0, 12)];
         }
 
+        $slowQueries = [];
+        foreach ($normalizedQueries as $query) {
+            if ($query['duration_ms'] >= 100) {
+                $slowQueries[] = $query;
+            }
+        }
+        usort($slowQueries, static fn(array $a, array $b): int => $b['duration_ms'] <=> $a['duration_ms']);
+        $slowQueries = array_slice($slowQueries, 0, 5);
+
+        $slowQueryCount = count($slowQueries);
         $tips = [];
         if ($compileErrors > 0) {
             $tips[] = "Compiler reported {$compileErrors} error(s) — open Spark's insights for the message and suggested fix, or click the badge for the full report.";
@@ -222,6 +250,9 @@ class SpeedTracker
             if ($rawCompileIssues === []) {
                 $tips[] = 'No issue details are available yet. Reload the page to refresh the development compiler report.';
             }
+        }
+        if ($slowQueryCount > 0) {
+            $tips[] = "{$slowQueryCount} slow database " . ($slowQueryCount === 1 ? 'query' : 'queries') . ' exceeded 100 ms — inspect Slow queries below.';
         }
         if ($ms >= 700) {
             $tips[] = 'Slow response — check DB indexes, N+1 queries, or heavy loops.';
@@ -269,25 +300,19 @@ class SpeedTracker
         }
         $timeline = array_slice($timeline, 0, 20);
 
-        $slowQueries = [];
-        foreach ($queries as $query) {
-            $duration = (float) ($query['duration_ms'] ?? 0);
-            if ($duration >= 100) {
-                $slowQueries[] = [
-                    'sql' => (string) ($query['sql'] ?? 'Query text unavailable'),
-                    'duration_ms' => $duration,
-                    'success' => (bool) ($query['success'] ?? true),
-                ];
-            }
-        }
-        usort($slowQueries, static fn(array $a, array $b): int => $b['duration_ms'] <=> $a['duration_ms']);
-        $slowQueries = array_slice($slowQueries, 0, 5);
-
         $compilerIssueCount = count($rawCompileIssues);
 
         $badges = [];
+        $slowBadgeCount = 0;
         if ($dbQueries !== null) {
-            $badges[] = "DB: {$dbQueries}q";
+            if ($dbConnected && !$queryTrackingEnabled) {
+                $badges[] = $dbQueries > 0 ? "DB: {$dbQueries}q+" : 'DB: untracked';
+            } else {
+                $badges[] = "DB: {$dbQueries}q";
+            }
+        }
+        if ($slowQueryCount > 0) {
+            $slowBadgeCount = $slowQueryCount;
         }
         if ($cacheHits !== null || $cacheMisses !== null) {
             $badges[] = 'Cache: ' . ($cacheHits ?? 0) . 'h/' . ($cacheMisses ?? 0) . 'm';
@@ -314,7 +339,12 @@ class SpeedTracker
             'compileIssues' => $compileIssues,
             'compilerIssueCount' => $compilerIssueCount,
             'timeline' => $timeline,
+            'dbInfo' => $dbInfo,
+            'dbConnected' => $dbConnected,
+            'dbQueries' => $dbQueries,
+            'queries' => $normalizedQueries,
             'slowQueries' => $slowQueries,
+            'slowBadgeCount' => $slowBadgeCount,
             'cacheStats' => ['hits' => $cacheHits ?? 0, 'misses' => $cacheMisses ?? 0],
             'queryTrackingEnabled' => $queryTrackingEnabled,
             'routeKey' => $routeInfo,
@@ -326,7 +356,7 @@ class SpeedTracker
             'rows' => $escapedRows,
             'tips' => $escapedTips,
             'sound' => $soundEnabled,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP);
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE);
 
         return <<<HTML
 <div data-ace-speed-tracker style="all:initial;position:fixed;right:18px;bottom:16px;z-index:2147483647;pointer-events:none;"></div>
@@ -446,6 +476,8 @@ class SpeedTracker
     '.ace-st-timeline-value { color: var(--st-fg); font-variant-numeric: tabular-nums; }',
     '.ace-st-diagnostic-list { display: grid; gap: 4px; max-height: 120px; overflow: auto; }',
     '.ace-st-diagnostic-item { padding: 5px 7px; border: 1px solid var(--st-border); border-radius: 7px; color: var(--st-fg); font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }',
+    '.ace-st-diagnostic-item.is-slow { border-left: 2px solid #f59e0b; }',
+    '.ace-st-diagnostic-item.is-failed { border-left: 2px solid #f43f5e; }',
     '.ace-st-diagnostic-item small { color: var(--st-muted); display: block; margin-top: 2px; }',
     '.ace-st-card { position: relative; background: var(--st-bg); color: var(--st-fg); border: 1px solid ' + data.accent + '66; border-radius: 14px; padding: 9px 30px 9px 12px; box-shadow: 0 12px 32px var(--st-shadow), 0 0 0 1px ' + data.accentSoft + '; min-width: 178px; max-width: 290px; cursor: grab; user-select: none; }',
     '.ace-st-card:active { cursor: grabbing; }',
@@ -541,6 +573,9 @@ class SpeedTracker
   var badgesHtml = (data.badges || []).map(function (b) {
     return '<span class="ace-st-badge">' + b + '</span>';
   }).join('');
+  if (data.slowBadgeCount > 0) {
+    badgesHtml += '<button type="button" class="ace-st-badge is-warn" data-ace-st-open-insights>' + data.slowBadgeCount + (data.slowBadgeCount === 1 ? ' slow query' : ' slow queries') + '</button>';
+  }
   if (data.compileErrors > 0) {
     badgesHtml += '<button type="button" class="ace-st-badge is-err" data-ace-st-open-compiler>' + data.compileErrors + ' compile error' + (data.compileErrors === 1 ? '' : 's') + '</button>';
   } else if (data.compileWarnings > 0) {
@@ -570,7 +605,8 @@ class SpeedTracker
       '<div class="ace-st-grid">' + rowsHtml + '</div>' +
       compilerDiagnosticsHtml +
       '<section class="ace-st-section"><div class="ace-st-section-title"><span>Request timeline</span><span>ms</span></div><div class="ace-st-diagnostic-list" data-ace-st-timeline></div></section>' +
-      '<section class="ace-st-section"><div class="ace-st-section-title"><span>Slow queries</span><span>100 ms+</span></div><div class="ace-st-diagnostic-list" data-ace-st-slow-queries></div></section>' +
+      '<section class="ace-st-section"><div class="ace-st-section-title"><span>Slow queries</span><span data-ace-st-slow-count>100 ms+</span></div><div class="ace-st-diagnostic-list" data-ace-st-slow-queries></div></section>' +
+      '<section class="ace-st-section"><div class="ace-st-section-title"><span>Database queries</span><span data-ace-st-db-query-count>0</span></div><div class="ace-st-diagnostic-list" data-ace-st-db-queries></div></section>' +
       '<section class="ace-st-section"><div class="ace-st-section-title"><span>Browser errors and API calls</span><span data-ace-st-browser-count>0</span></div><div class="ace-st-diagnostic-list" data-ace-st-browser-events></div></section>' +
       '<section class="ace-st-section"><div class="ace-st-section-title"><span>Recent requests</span><span>last 12</span></div><div class="ace-st-diagnostic-list" data-ace-st-history></div></section>' +
       '<div class="ace-st-actions">' +
@@ -603,14 +639,17 @@ class SpeedTracker
   var dragCard = wrap.querySelector('[data-ace-st-drag]');
   var timelineTarget = wrap.querySelector('[data-ace-st-timeline]');
   var slowQueriesTarget = wrap.querySelector('[data-ace-st-slow-queries]');
+  var slowQueriesCount = wrap.querySelector('[data-ace-st-slow-count]');
+  var dbQueriesTarget = wrap.querySelector('[data-ace-st-db-queries]');
+  var dbQueriesCount = wrap.querySelector('[data-ace-st-db-query-count]');
   var browserTarget = wrap.querySelector('[data-ace-st-browser-events]');
   var browserCount = wrap.querySelector('[data-ace-st-browser-count]');
   var historyTarget = wrap.querySelector('[data-ace-st-history]');
 
-  function diagnosticItem(target, text, secondary) {
+  function diagnosticItem(target, text, secondary, extraClass) {
     if (!target) return;
     var item = document.createElement('div');
-    item.className = 'ace-st-diagnostic-item';
+    item.className = 'ace-st-diagnostic-item' + (extraClass ? ' ' + extraClass : '');
     item.textContent = text;
     if (secondary) {
       var small = document.createElement('small');
@@ -650,14 +689,58 @@ class SpeedTracker
   }
 
   renderTimeline();
+  function dbUnavailableMessage() {
+    if (!data.dbConnected) {
+      return 'No database connection was opened on this request.';
+    }
+    if ((data.dbQueries || 0) > 0) {
+      return 'Some database connections use persistent PDO, so query timing is partial.';
+    }
+    return 'Query timing is unavailable while persistent PDO connections are enabled.';
+  }
   if (slowQueriesTarget) {
-    if (!(data.slowQueries || []).length) {
-      diagnosticItem(slowQueriesTarget, data.queryTrackingEnabled
+    var slowList = data.slowQueries || [];
+    if (slowQueriesCount) {
+      slowQueriesCount.textContent = slowList.length ? ('100 ms+ · ' + slowList.length) : '100 ms+';
+    }
+    if (!slowList.length) {
+      diagnosticItem(slowQueriesTarget, (data.dbConnected && data.queryTrackingEnabled)
         ? 'No executed query exceeded 100 ms.'
-        : 'Query timing is unavailable while persistent PDO connections are enabled.');
+        : dbUnavailableMessage());
     } else {
-      data.slowQueries.forEach(function (query) {
-        diagnosticItem(slowQueriesTarget, query.sql, Number(query.duration_ms).toFixed(2) + ' ms' + (query.success ? '' : ' · failed'));
+      slowList.forEach(function (query) {
+        diagnosticItem(
+          slowQueriesTarget,
+          query.sql,
+          Number(query.duration_ms).toFixed(2) + ' ms' + (query.success ? '' : ' · failed'),
+          query.success ? 'is-slow' : 'is-failed'
+        );
+      });
+    }
+  }
+  if (dbQueriesTarget) {
+    var allQueries = data.queries || [];
+    if (dbQueriesCount) {
+      if (data.dbConnected && !data.queryTrackingEnabled) {
+        dbQueriesCount.textContent = (data.dbQueries || 0) > 0 ? (data.dbQueries + '+') : 'n/a';
+      } else {
+        dbQueriesCount.textContent = String(data.dbQueries !== null ? data.dbQueries : allQueries.length);
+      }
+    }
+    if (!allQueries.length) {
+      diagnosticItem(dbQueriesTarget, (data.dbConnected && data.queryTrackingEnabled)
+        ? 'No database queries were executed on this request.'
+        : dbUnavailableMessage());
+    } else {
+      allQueries.forEach(function (query) {
+        var duration = Number(query.duration_ms) || 0;
+        var cls = !query.success ? 'is-failed' : (duration >= 100 ? 'is-slow' : '');
+        diagnosticItem(
+          dbQueriesTarget,
+          query.sql,
+          duration.toFixed(2) + ' ms' + (query.success ? '' : ' · failed'),
+          cls
+        );
       });
     }
   }
@@ -792,6 +875,9 @@ class SpeedTracker
   wrap.querySelectorAll('[data-ace-st-open-compiler]').forEach(function (el) {
     el.addEventListener('click', function (e) { e.stopPropagation(); openCompiler(); });
   });
+  wrap.querySelectorAll('[data-ace-st-open-insights]').forEach(function (el) {
+    el.addEventListener('click', function (e) { e.stopPropagation(); boop(); togglePanel(true); });
+  });
   if (panelClose) panelClose.addEventListener('click', function () { togglePanel(false); });
   if (dismissBtn) {
     dismissBtn.addEventListener('click', function (e) {
@@ -823,6 +909,13 @@ class SpeedTracker
         response_ms: data.msValue,
         memory: data.memory,
         cache: data.cacheStats,
+        database: {
+          driver: data.dbInfo,
+          connected: data.dbConnected,
+          query_count: data.dbQueries,
+          query_tracking_enabled: data.queryTrackingEnabled,
+          queries: data.queries || []
+        },
         timeline: data.timeline || [],
         slow_queries: data.slowQueries || [],
         compiler: { errors: data.compileErrors, warnings: data.compileWarnings },

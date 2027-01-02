@@ -272,9 +272,23 @@ class DebugPage
             $ms = max(0.0, (hrtime(true) - (int) constant('ACE_START_TIME')) / 1_000_000);
             $elapsed = number_format($ms, $ms < 10 ? 2 : 1) . ' ms';
         }
-        $dbQueries = ($app !== null && $app->db !== null && method_exists($app->db, 'getQueryCount'))
-            ? $app->db->getQueryCount()
-            : null;
+        $dbConnections = [];
+        if ($app !== null && $app->db !== null) {
+            $dbConnections[spl_object_id($app->db)] = $app->db;
+        }
+        if (class_exists(\Ace\Database::class) && method_exists(\Ace\Database::class, 'getConnections')) {
+            foreach (\Ace\Database::getConnections() as $connection) {
+                if ($connection instanceof \Ace\Database) {
+                    $dbConnections[spl_object_id($connection)] = $connection;
+                }
+            }
+        }
+        $dbQueries = $dbConnections !== [] ? 0 : null;
+        foreach ($dbConnections as $connection) {
+            if (method_exists($connection, 'getQueryCount')) {
+                $dbQueries += $connection->getQueryCount();
+            }
+        }
         $cacheStats = null;
         if (class_exists(\Ace\Cache::class) && method_exists(\Ace\Cache::class, 'getStats')) {
             $cs = \Ace\Cache::getStats();
