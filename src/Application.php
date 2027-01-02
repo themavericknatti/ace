@@ -141,11 +141,17 @@ class Application
             ? (bool) $this->dbConfig['lazy']
             : filter_var($_ENV['DB_LAZY'] ?? 'false', FILTER_VALIDATE_BOOLEAN);
 
-        $explicitPersistentSetting = array_key_exists('persistent', (array) ($config['db'] ?? []));
-        if ($this->isDevelopmentEnvironment()
-            && !$explicitPersistentSetting
-            && !isset($_ENV['DB_PERSISTENT'])) {
+        $speedTrackerEnabled = filter_var(
+            $this->config['speed_tracker'] ?? ($_ENV['SPEED_TRACKER_ENABLED'] ?? 'true'),
+            FILTER_VALIDATE_BOOLEAN
+        );
+        if ($this->isDevelopmentEnvironment() && $speedTrackerEnabled) {
             $this->dbConfig['persistent'] = false;
+            foreach ((array) ($this->config['db']['connections'] ?? []) as $name => $connectionConfig) {
+                if (is_array($connectionConfig)) {
+                    $this->config['db']['connections'][$name]['persistent'] = false;
+                }
+            }
         }
 
         if (!$this->lazyDb && !empty($this->dbConfig['database'])) {

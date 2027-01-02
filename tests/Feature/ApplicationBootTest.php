@@ -287,6 +287,62 @@ class ApplicationBootTest extends TestCase
         }
     }
 
+    public function test_development_speed_tracker_disables_persistent_database_connections(): void
+    {
+        $previousPersistent = $_ENV['DB_PERSISTENT'] ?? null;
+        $_ENV['DB_PERSISTENT'] = 'true';
+
+        try {
+            $app = new Application(dirname(__DIR__, 2), [
+                'env' => 'development',
+                'speed_tracker' => true,
+                'db' => [
+                    'driver' => 'sqlite',
+                    'database' => ':memory:',
+                    'persistent' => true,
+                    'connections' => [
+                        'analytics' => [
+                            'driver' => 'sqlite',
+                            'database' => ':memory:',
+                            'persistent' => true,
+                        ],
+                    ],
+                ],
+            ], true);
+
+            $prop = new \ReflectionProperty(Application::class, 'dbConfig');
+            $dbConfig = $prop->getValue($app);
+
+            $this->assertFalse($dbConfig['persistent']);
+            $this->assertFalse($app->config['db']['connections']['analytics']['persistent']);
+        } finally {
+            if ($previousPersistent === null) {
+                unset($_ENV['DB_PERSISTENT']);
+            } else {
+                $_ENV['DB_PERSISTENT'] = $previousPersistent;
+            }
+        }
+    }
+
+    public function test_persistent_database_setting_is_preserved_without_development_profiling(): void
+    {
+        foreach ([
+            ['env' => 'production', 'speed_tracker' => true],
+            ['env' => 'development', 'speed_tracker' => false],
+        ] as $settings) {
+            $app = new Application(dirname(__DIR__, 2), $settings + [
+                'db' => [
+                    'driver' => 'sqlite',
+                    'database' => ':memory:',
+                    'persistent' => true,
+                ],
+            ], true);
+
+            $prop = new \ReflectionProperty(Application::class, 'dbConfig');
+            $this->assertTrue($prop->getValue($app)['persistent']);
+        }
+    }
+
     public function test_collect_database_metrics_aggregates_named_connections_and_handles_no_db(): void
     {
         $previousApp = Application::$app;

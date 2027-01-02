@@ -3226,7 +3226,7 @@ $inserted = User::insertMany($largeDataset, chunkSize: 1000);
 
 | Setting / Feature | Default | Notes |
 |-------------------|---------|-------|
-| Persistent PDO (`DB_PERSISTENT`) | `true` (MySQL / PostgreSQL) | Reuses connections across requests to skip TCP/auth handshakes. Set `DB_PERSISTENT=false` in `.env` to disable. SQLite is never persistent. |
+| Persistent PDO (`DB_PERSISTENT`) | `true` (MySQL / PostgreSQL) | Reuses connections across requests to skip TCP/auth handshakes. Development with Spark enabled disables persistence so SQL can be timed; otherwise set `DB_PERSISTENT=false` to disable. SQLite is never persistent. |
 | Schema Cache (`DB_SCHEMA_CACHE`) | `true` outside `testing` | Caches table column lists in `storage/framework/schema_cache.php` and is cleared automatically by `MigrationManager` after migrations/rollbacks. |
 | Prepared Statement Cache | Enabled per connection (limit 128) | Reuses prepared `\PDOStatement` objects by SQL string within a request. Call `$db->clearStatementCache()` if needed in long-running workers. |
 | `Model::save()` existence probe | `SELECT 1 ... LIMIT 1` | Replaces `SELECT COUNT(*)` when saving a fresh model with a manually assigned primary key. |
@@ -3380,11 +3380,12 @@ instead of stale totals from earlier requests.
 
 Database execution timings use a bounded, 20-entry SQL log with quoted literals
 and numeric literals redacted. Persistent PDO connections cannot use Ace's
-statement instrumentation; in development, Ace disables persistence for query
-profiling when persistence was not explicitly configured. If your project
-explicitly sets `db.persistent` or `DB_PERSISTENT`, that choice is preserved and
-Spark indicates that query timing is unavailable. Use `DB_PERSISTENT=true` when
-you specifically want to keep persistent PDO connections in development.
+statement instrumentation, so development with Spark enabled (the default)
+disables persistence for the default and config-defined named connections, even
+when `db.persistent` or `DB_PERSISTENT` is explicitly set. Disable Spark with
+`speed_tracker=false` or `SPEED_TRACKER_ENABLED=false` when you need to test
+persistent PDO behavior in development; production persistence settings are
+unchanged.
 
 ---
 
@@ -3635,9 +3636,10 @@ template, global and route middleware timings, route matching/binding/handler
 phases, and template-render duration. It reports cache hits and misses from the
 current application dispatch, and lists executed SQL slower than 100 ms.
 Bound SQL values are never included in the log; SQL text is redacted and the
-log is capped at 20 entries. If `db.persistent`/`DB_PERSISTENT` is explicitly
-enabled, PDO cannot attach Ace's statement tracker and Spark says query timing
-is unavailable.
+log is capped at 20 entries. With Spark active in development, Ace disables
+persistence for configured database connections so PDO can attach the statement
+tracker. Outside development (or when Spark is disabled), explicitly enabled
+persistent PDO connections remain untracked.
 
 The panel also captures browser JavaScript errors, unhandled promise rejections,
 fetch/XHR failures, and API response statuses, without collecting request bodies,
